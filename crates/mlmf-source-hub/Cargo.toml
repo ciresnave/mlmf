@@ -38,7 +38,7 @@
     # response, matching the house style `mlmf-hf-layout::shards` and
     # `mlmf-hf-layout::generation_config` already use: no `serde_json` type
     # reaches this crate's public API.
-    serde_json = { version = "1.0", default-features = false, features = ["std"] }
+    serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 # `live-hub` gates the one test file that makes a real network call against
 # the real Hub (`tests/live_hub.rs`). Library code carries no `#[cfg]` on

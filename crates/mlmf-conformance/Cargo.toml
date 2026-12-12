@@ -110,7 +110,7 @@
     # Independent reader and writer for tests/safetensors_writer_differential.rs:
     # the upstream implementation shares no code with mlmf-safetensors.
     safetensors      = "0.8"
-    serde_json       = { version = "1.0", default-features = false, features = ["std"] }
+    serde_json       = { version = "1.0.157", default-features = false, features = ["std"] }
     sha2             = "0.11"
 
 [features]

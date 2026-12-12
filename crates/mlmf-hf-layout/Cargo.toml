@@ -32,4 +32,4 @@
     # With it, `Number::as_str()` keeps the literal text so config.rs can
     # detect the case and report it as `Declaration::Unreadable` instead
     # of guessing (found by Opus review of PR #119).
-    serde_json = { version = "1.0", default-features = false, features = ["std", "arbitrary_precision"] }
+    serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision"] }
