@@ -301,6 +301,13 @@ fn a_duplicate_key_keeps_the_first_and_reports_the_second() {
 }
 
 #[test]
+fn a_later_declaration_of_unknown_type_does_not_displace_the_first() {
+    let bytes = gguf(&[("k", 8, s("first")), ("k", 99, vec![])]);
+    let (m, _) = GgufMetadata::parse(&bytes, "t.gguf").expect("parses");
+    assert_eq!(m.get("k"), Some(&MetaValue::String("first".into())));
+}
+
+#[test]
 fn alignment_defaults_to_32_and_is_overridden_only_by_a_u32_power_of_two() {
     let plain = gguf(&[("general.architecture", 8, s("llama"))]);
     let (m, _) = GgufMetadata::parse(&plain, "t.gguf").unwrap();

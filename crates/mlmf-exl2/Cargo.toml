@@ -14,4 +14,4 @@
     # seam type. It reads config.json bytes and says one thing -- "this is
     # EXL2, which is unsupported" -- and that needs nothing from the
     # format-agnostic trait layer.
-    serde_json = { version = "1.0", default-features = false, features = ["std"] }
+    serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

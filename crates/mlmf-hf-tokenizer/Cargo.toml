@@ -14,4 +14,4 @@
 # TensorContainer/MetadataSource involvement -- tokenizer.json is read on
 # its own, not through the container seam.
 [dependencies]
-    serde_json = { version = "1.0", default-features = false, features = ["std"] }
+    serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
