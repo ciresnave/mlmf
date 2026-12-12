@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The key-value block, indexed at open and decoded on demand.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use mlmf_core::{
@@ -60,6 +61,9 @@ pub struct GgufMetadata<'a> {
     bytes: &'a [u8],
     header: Header,
     entries: Vec<Entry>,
+    /// Key to its position in `entries`, so that the duplicate-key check at
+    /// open and every lookup afterwards take constant time on average.
+    index: HashMap<String, usize>,
     alignment: u64,
     kv_end: u64,
     /// False when the index stopped before every declared key was seen.
@@ -97,6 +101,7 @@ impl<'a> GgufMetadata<'a> {
         // capacity overflow before any truncation check runs. Growing as we
         // go costs nothing at the 42-key scale real files use.
         let mut entries: Vec<Entry> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
 
         for _ in 0..header.kv_count {
             let key = read_key(&mut cursor)?;
@@ -125,6 +130,8 @@ impl<'a> GgufMetadata<'a> {
                     origin: origin.to_string(),
                 };
                 report.push(complaint.clone());
+                // `or_insert`: an earlier declaration of this key still wins.
+                index.entry(key.clone()).or_insert(entries.len());
                 entries.push(Entry {
                     key,
                     ty: ValueType::U8, // never read; `unreadable` gates access
@@ -139,7 +146,7 @@ impl<'a> GgufMetadata<'a> {
             let start = cursor.pos();
             skip_value(&mut cursor, ty)?;
 
-            if entries.iter().any(|e| e.key == key) {
+            if index.contains_key(&key) {
                 // Deterministic and loud: first wins, second reported. Taking
                 // the last would make the file's meaning depend on parse order.
                 report.push(Unrecognized {
@@ -158,6 +165,7 @@ impl<'a> GgufMetadata<'a> {
                 continue;
             }
 
+            index.insert(key.clone(), entries.len());
             entries.push(Entry {
                 key,
                 ty,
@@ -172,6 +180,7 @@ impl<'a> GgufMetadata<'a> {
             bytes,
             header,
             entries,
+            index,
             alignment: DEFAULT_ALIGNMENT,
             kv_end,
             index_complete,
@@ -291,7 +300,7 @@ impl<'a> GgufMetadata<'a> {
     }
 
     fn entry(&self, key: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.key == key)
+        self.index.get(key).map(|&i| &self.entries[i])
     }
 
     /// Position a cursor on an array's first element.
