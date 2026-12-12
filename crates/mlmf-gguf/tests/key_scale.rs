@@ -23,8 +23,7 @@ fn gguf(names: &[String]) -> Vec<u8> {
 
 #[test]
 fn open_and_lookup_time_stay_proportional_to_the_key_count() {
-    // The bound is wide on purpose: indexed, this takes well under a second
-    // in a debug build, and a per-key scan of all keys takes minutes.
+    // The bound is wide so that a slow debug build passes it.
     let names: Vec<String> = (0..100_000).map(|i| format!("k{i:06}")).collect();
     let bytes = gguf(&names);
     let started = Instant::now();
