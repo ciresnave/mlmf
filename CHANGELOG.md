@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.5] - 2026-12-12
+
+### Changed
+
+- `mlmf-gguf`: metadata keys are now held in a hash index, so opening a file and
+  looking up its keys take time in proportion to the number of keys. Parsed
+  results, key order, reports and the public API are unchanged.
+- The minimum `serde_json` is now 1.0.157, which fixes RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
 ## [0.12.4] - 2026-11-26
 
 ### Changed
