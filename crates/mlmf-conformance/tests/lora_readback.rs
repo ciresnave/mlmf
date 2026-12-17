@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What a LoRA adapter WRITER will later have to satisfy, stated on the read
 //! side first (ROADMAP S-65, design `docs/superpowers/specs/2026-11-11-lora-adapter-files-design.md`
-//! section 4 item 1). No writer exists and none is started here.
+//! section 4 item 1). The write-then-re-read round trip at the end of this file
+//! applies `compare` to "read, write with `encode_safetensors`, read".
 //!
 //! The comparison is `compare`: two sets of held tensors (name, dtype name,
 //! shape, payload bytes) are equal only if every tensor matches name by name,
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use mlmf_core::{Encoding, NOTICE_TOKEN, TensorContainer};
 use mlmf_lora::pair_tensors;
-use mlmf_safetensors::{name_of, parse_header, parse_tensors};
+use mlmf_safetensors::{TensorToWrite, encode_safetensors, name_of, parse_header, parse_tensors};
 use mlmf_test_support as armed;
 use safetensors::SafeTensors;
 use safetensors::tensor::{Dtype, TensorView};
@@ -340,6 +341,119 @@ fn real_adapters_read_back_bytewise_against_the_upstream_reader() {
     assert!(
         files.len() <= EXPECTED_FILES + 8 && !files.is_empty(),
         "population {} is not plausible",
+        files.len()
+    );
+    assert!(
+        files.len() == EXPECTED_FILES || !armed::armed("MLMF_CORPUS_REQUIRED"),
+        "MLMF_CORPUS_REQUIRED: {} of {EXPECTED_FILES} adapter files present",
+        files.len()
+    );
+}
+
+// ---- write, then read again ------------------------------------------------
+
+/// Reads `bytes` with `mlmf-safetensors` and writes every tensor back with
+/// `encode_safetensors`, bytes untouched (no metadata block: the round trip
+/// is about tensors).
+fn rewrite(bytes: &[u8]) -> Vec<u8> {
+    let header = parse_header(bytes).expect("mlmf header");
+    let (container, _report) =
+        parse_tensors(bytes, &header, "lora_readback").expect("mlmf tensors");
+    let payloads: Vec<(String, mlmf_core::DType, Vec<usize>, Vec<u8>)> = container
+        .tensors()
+        .iter()
+        .map(|d| {
+            let Encoding::Dense(dt) = d.encoding else {
+                panic!("{}: adapter tensors are dense", d.name);
+            };
+            (
+                d.name.clone(),
+                dt,
+                d.shape.dims().to_vec(),
+                container.tensor_bytes(d).expect("bytes").into_owned(),
+            )
+        })
+        .collect();
+    let to_write: Vec<TensorToWrite<'_>> = payloads
+        .iter()
+        .map(|(name, dtype, shape, data)| TensorToWrite {
+            name,
+            dtype: *dtype,
+            shape,
+            data,
+        })
+        .collect();
+    encode_safetensors::<&str, &str>(&to_write, None).expect("encode")
+}
+
+#[test]
+fn a_synthetic_adapter_survives_write_then_read_in_both_readers() {
+    let image = synthetic_image();
+    let written = rewrite(&image);
+    let before = hold_upstream(&image);
+    assert_eq!(before.len(), 7, "population: all seven tensors");
+    // Read back by the crate that wrote it, and by the upstream crate, which
+    // shares no code with the writer.
+    compare(&before, &hold_mlmf(&written)).expect("mlmf re-reads what it wrote");
+    compare(&before, &hold_upstream(&written)).expect("upstream reads what mlmf wrote");
+}
+
+#[test]
+fn a_rewritten_adapter_still_pairs_with_the_same_ranks() {
+    let written = rewrite(&synthetic_image());
+    let header = parse_header(&written).expect("header");
+    let (container, _) = parse_tensors(&written, &header, "lora_readback").expect("tensors");
+    let p = pair_tensors(container.tensors());
+    assert_eq!((p.pairs.len(), p.others.len(), p.orphans.len()), (3, 1, 0));
+}
+
+#[test]
+fn sabotage_a_corrupted_written_byte_fails_the_round_trip() {
+    let image = synthetic_image();
+    let mut written = rewrite(&image);
+    let last = written.len() - 1;
+    let before = written[last];
+    written[last] ^= 0x01;
+    assert_ne!(written[last], before, "mutation applied");
+    let e = compare(&hold_upstream(&image), &hold_mlmf(&written)).expect_err("must go red");
+    assert!(e.contains("payload bytes differ"), "{e}");
+}
+
+#[test]
+fn real_adapters_survive_write_then_read() {
+    let name = "real_adapters_survive_write_then_read";
+    let Some(root) = corpus_root() else {
+        assert!(
+            !armed::armed("MLMF_CORPUS_REQUIRED"),
+            "{name}: MLMF_CORPUS_REQUIRED is set and no corpus at MLMF_LORA_CORPUS"
+        );
+        let _ = writeln!(
+            std::io::stderr(),
+            "{NOTICE_TOKEN}: SKIPPED {name} -- no LoRA corpus (set MLMF_LORA_CORPUS)"
+        );
+        return;
+    };
+    let files = adapter_files(&root);
+    let mut checked = 0usize;
+    for f in &files {
+        let bytes = std::fs::read(f).expect("read adapter");
+        let written = rewrite(&bytes);
+        let before = hold_upstream(&bytes);
+        assert!(!before.is_empty(), "{}: nothing read", f.display());
+        compare(&before, &hold_mlmf(&written))
+            .unwrap_or_else(|e| panic!("{}: mlmf re-read: {e}", f.display()));
+        compare(&before, &hold_upstream(&written))
+            .unwrap_or_else(|e| panic!("{}: upstream re-read: {e}", f.display()));
+        checked += before.len();
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "{NOTICE_TOKEN}: {} {name}: {} of {EXPECTED_FILES} adapter files, {checked} tensors",
+        if files.len() == EXPECTED_FILES {
+            "FULL"
+        } else {
+            "PARTIAL"
+        },
         files.len()
     );
     assert!(
