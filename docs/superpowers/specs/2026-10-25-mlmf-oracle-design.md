@@ -80,12 +80,12 @@ A name in neither stays `None` / `Unmapped`. Nothing loads a mapping file implic
 
 ## Do not build (patent constraint, PM 2026-10-26)
 
-Sweep Part E, H34 (US11556508B1) claims standardizing names, a model predicting the mapping, and a user's answer updating a dictionary when the model fails. Two rules follow, and they bind the crate and its loader:
+Sweep Part E (record private) sets two rules that bind the crate and its loader:
 
 - **Names compare byte-exactly.** No case-folding, no separator or underscore stripping, no other normalization of a source or candidate name before it is matched, proposed or looked up.
 - **No model-fail-then-ask loop.** Nothing turns "the oracle could not place this name" into a prompt whose answer is stored. An unplaced name stays absent. A `human` entry is a person writing a row, not a response to a failed proposal.
 
-If the claims read closer once the oracle is designed in more detail, stop and go to the PM. ROADMAP S-60.
+If the design moves toward either, stop and go to the PM. ROADMAP S-60.
 
 ## Crate checklist (CLAUDE.md conventions)
 
@@ -94,7 +94,7 @@ Workspace member and `default-members`; CI 4 steps; `tests/{axis,direct-deps.all
 
 ## Before any publish
 
-Patent sweep addendum for `mlmf-oracle` (PM ruling), as Part E of `docs/PATENT-SWEEP.md`. Not done here.
+Patent sweep addendum for `mlmf-oracle` (PM ruling), as Part E of the private sweep record. Not done here.
 
 ## Open points for review
 

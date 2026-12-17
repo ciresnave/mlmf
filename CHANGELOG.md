@@ -36,14 +36,14 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 
 ### Changed
 
-- `docs/PATENT-SWEEP.md`: Part B diffed against published `mlmf` 0.2.0 (`d4f55d5`): ideas 15, 17, 18, 19 near-identical to what was read; ideas 16 and 20 differ in substance and are still owed a claim read. A diff measurement, not a claim comparison. Research, not counsel.
+- Patent sweep record (private): Part B diffed against published `mlmf` 0.2.0 (`d4f55d5`). A diff measurement, not a claim comparison. Research, not counsel.
 - `ROADMAP.md` S-68 updated; CI pin moved to coderipper `467fd259` (installs CodeRipper 0.48.1). No code changed.
 
 ## [0.12.2] - 2026-11-24
 
 ### Changed
 
-- `docs/PATENT-SWEEP.md`: a Part F continuation for the crates no earlier record held (`mlmf-gptq`, `mlmf-exl2`, `mlmf-hf-tokenizer`, and the pre-0.8 `mlmf-meta` / `mlmf-hf-layout`): five ideas (41 to 45), five searches, three documents' independent claims read (H42 to H44, all "outside as read"), four of the five ideas with no claim read, stated as such. Research, not counsel.
+- Patent sweep record (private): a Part F continuation for the crates no earlier record held (`mlmf-gptq`, `mlmf-exl2`, `mlmf-hf-tokenizer`, and the pre-0.8 `mlmf-meta` / `mlmf-hf-layout`). Research, not counsel.
 - Part B corrected: crates.io lists only `mlmf` 0.1.0 and 0.2.0 (tags `v0.2.1` and `v0.3.0` were never published). Both archives were downloaded and every `src/` file hashed against git: 0.1.0 equals commit `70a233e`, 0.2.0 equals `d4f55d5`, and all twelve Part B files are identical in the two. Part B had read later code (`34afd0e^`, `a3e37f7^`) that differs from the published blobs in 11 of those 12 files; the record now says so and does not redo the claim comparison.
 - `ROADMAP.md` S-67 row updated to match. No code changed.
 - `ROADMAP.md`: new row S-68 for the Part B claim comparison owed against the published `mlmf` 0.1.0 / 0.2.0 blobs. No code changed.
@@ -52,7 +52,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 
 ### Changed
 
-- `docs/PATENT-SWEEP.md` Part F (ROADMAP S-67): a lane read of the independent claims of six documents surfaced by eight searches, against ten ideas that 0.8.x to 0.12.0 added (`mlmf-mlx`, `mlmf-hf-config`, `mlmf-lora`, ranged and split-GGUF reads, Hub listing and hash verification, token and chat-template rows, and the `mlmf-stablehlo` attribute, VHLO and builtin constant readers). Every item reads "outside as read" or "not read"; none is "clear". Seven of the ten ideas have no claim read against them, and the record says so.
+- Patent sweep record (private), Part F (ROADMAP S-67): a lane sweep against the ideas that 0.8.x to 0.12.0 added (`mlmf-mlx`, `mlmf-hf-config`, `mlmf-lora`, ranged and split-GGUF reads, Hub listing and hash verification, token and chat-template rows, and the `mlmf-stablehlo` readers). Research, not counsel.
 - Not covered and still owed: `mlmf-gptq`, `mlmf-exl2`, `mlmf-hf-tokenizer` and the pre-0.8 `mlmf-meta` / `mlmf-hf-layout`, which no earlier record held. The "re-sweep owed" line was replaced with that statement, not removed.
 - Limits: a general web search, not a patent database; claim text is Google Patents' machine conversion; Google returned HTTP 503 on claim fetches for about 15 minutes. No code changed.
 
@@ -574,7 +574,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.26] - 2026-10-26
 
 ### Changed
-- `docs/PATENT-SWEEP.md`: Part E, the sweep for the `mlmf-oracle` design (ideas 25-28) and the `mlmf-awq` read/write (ideas 29-30). Three paced searches, three patents read. One to watch: US11556508B1 (Cigna, name-mapping by a model with name standardizing and a user-updated dictionary) is not asserted clear against the planned oracle; ROADMAP S-60 and the oracle design page bar the two things that would bring the crate closer to it. Nothing built reads on it.
+- Patent sweep record (private), Part E: the sweep for the `mlmf-oracle` design and the `mlmf-awq` read/write. ROADMAP S-60 and the oracle design page bar the two things that would bring the oracle closer to a constraint the PM set.
 
 ## [0.7.25] - 2026-10-25
 
@@ -589,7 +589,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.23] - 2026-10-25
 
 ### Changed
-- `docs/PATENT-SWEEP.md`: Part D, the sweep for `mlmf-tensor-names` (ROADMAP S-30). Two ideas (name table, all-or-nothing refusal), three paced searches, two patents read (US12271819B2 clear; WO2018058426A1 clear on the claims read, two independent claims unread and said so). No patent found on point; nothing needs review.
+- Patent sweep record (private), Part D: the sweep for `mlmf-tensor-names` (ROADMAP S-30).
 
 ## [0.7.22] - 2026-10-25
 
@@ -599,7 +599,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.21] - 2026-10-25
 
 ### Changed
-- `docs/PATENT-SWEEP.md`: re-sweep for `mlmf-gguf-arch` (ROADMAP S-59). Two ideas added (declared-architecture classification that is never overridden by a guess; tensor-name inference only when the key is absent from a complete metadata view). Three searches, two patents read claim by claim (US20250362963A1, US5444824A): both clear, nothing needs review. Google Patents was throttled, so search was a general web search and the record says so.
+- Patent sweep record (private): re-sweep for `mlmf-gguf-arch` (ROADMAP S-59). Google Patents was throttled, so search was a general web search and the record says so.
 
 ## [0.7.20] - 2026-10-25
 
@@ -609,12 +609,12 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.19] - 2026-10-25
 
 ### Changed
-- `docs/PATENT-SWEEP.md` redone: every independent claim of the 16 patents in the first record re-read with the portfolio's `patent-claims.py` (full claim text, not a paraphrasing reader), the six unread patents read, and the code removed before 0.7.0 (distributed loading, quantization and calibration, model cache, model-card generator, multimodal fusion, memory estimate) added to scope with 12 more patents read. 28 patents read, none needing a decision; one close call (US12700225B2 against the removed multimodal code) recorded for awareness.
+- Patent sweep record (private) redone: every independent claim of the first record re-read with the portfolio's `patent-claims.py`, the unread ones read, and the code removed before 0.7.0 (distributed loading, quantization and calibration, model cache, model-card generator, multimodal fusion, memory estimate) added to scope.
 
 ## [0.7.18] - 2026-10-25
 
 ### Added
-- `docs/PATENT-SWEEP.md`: the patent sweep of the `mlmf-*` workspace at 1f6e961 (14 ideas, 16 queries, 9 patents read to their independent claims, none needing review; limits stated in the file: general web search rather than a patent database, claims read through a paraphrasing page reader, 6 patents seen and not read). Required before any publish by the portfolio patent-sweep process (board 286).
+- Patent sweep record (private) of the `mlmf-*` workspace at 1f6e961 (limits stated in the record: general web search rather than a patent database, claims read through a paraphrasing page reader). Required before any publish by the portfolio patent-sweep process (board 286).
 
 ## [0.7.17] - 2026-10-25
 
