@@ -78,9 +78,9 @@ a target is an error, not a tie-break).
 is consulted only when the table has none, and **never overrides a table row** (a conflict is a load error).
 A name in neither stays `None` / `Unmapped`. Nothing loads a mapping file implicitly.
 
-## Do not build (patent constraint, PM 2026-10-26)
+## Do not build (PM constraint, 2026-10-26)
 
-Sweep Part E (record private) sets two rules that bind the crate and its loader:
+Two rules bind the crate and its loader:
 
 - **Names compare byte-exactly.** No case-folding, no separator or underscore stripping, no other normalization of a source or candidate name before it is matched, proposed or looked up.
 - **No model-fail-then-ask loop.** Nothing turns "the oracle could not place this name" into a prompt whose answer is stored. An unplaced name stays absent. A `human` entry is a person writing a row, not a response to a failed proposal.
@@ -94,7 +94,7 @@ Workspace member and `default-members`; CI 4 steps; `tests/{axis,direct-deps.all
 
 ## Before any publish
 
-Patent sweep addendum for `mlmf-oracle` (PM ruling), as Part E of the private sweep record. Not done here.
+Pre-publish review for `mlmf-oracle` (PM ruling). Not done here.
 
 ## Open points for review
 
@@ -107,4 +107,4 @@ Patent sweep addendum for `mlmf-oracle` (PM ruling), as Part E of the private sw
 2. `mlmf-oracle` crate: file type, validation, `Oracle` trait, tests including duplicate-source and
    target-not-in-candidates sabotage cases.
 3. Loader in `mlmf-tensor-names`; conflict-with-table test.
-4. Patent sweep Part E, then PM publish.
+4. Pre-publish review, then PM publish.

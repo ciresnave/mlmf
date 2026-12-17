@@ -36,25 +36,20 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 
 ### Changed
 
-- Patent sweep record (private): Part B diffed against published `mlmf` 0.2.0 (`d4f55d5`). A diff measurement, not a claim comparison. Research, not counsel.
-- `ROADMAP.md` S-68 updated; CI pin moved to coderipper `467fd259` (installs CodeRipper 0.48.1). No code changed.
+- `ROADMAP.md` updated; CI pin moved to coderipper `467fd259` (installs CodeRipper 0.48.1). No code changed.
 
 ## [0.12.2] - 2026-11-24
 
 ### Changed
 
-- Patent sweep record (private): a Part F continuation for the crates no earlier record held (`mlmf-gptq`, `mlmf-exl2`, `mlmf-hf-tokenizer`, and the pre-0.8 `mlmf-meta` / `mlmf-hf-layout`). Research, not counsel.
-- Part B corrected: crates.io lists only `mlmf` 0.1.0 and 0.2.0 (tags `v0.2.1` and `v0.3.0` were never published). Both archives were downloaded and every `src/` file hashed against git: 0.1.0 equals commit `70a233e`, 0.2.0 equals `d4f55d5`, and all twelve Part B files are identical in the two. Part B had read later code (`34afd0e^`, `a3e37f7^`) that differs from the published blobs in 11 of those 12 files; the record now says so and does not redo the claim comparison.
-- `ROADMAP.md` S-67 row updated to match. No code changed.
-- `ROADMAP.md`: new row S-68 for the Part B claim comparison owed against the published `mlmf` 0.1.0 / 0.2.0 blobs. No code changed.
+- Published-crate check: crates.io lists only `mlmf` 0.1.0 and 0.2.0 (tags `v0.2.1` and `v0.3.0` were never published). Both archives were downloaded and every `src/` file hashed against git: 0.1.0 equals commit `70a233e`, 0.2.0 equals `d4f55d5`.
+- `ROADMAP.md` rows updated to match. No code changed.
 
 ## [0.12.1] - 2026-11-23
 
 ### Changed
 
-- Patent sweep record (private), Part F (ROADMAP S-67): a lane sweep against the ideas that 0.8.x to 0.12.0 added (`mlmf-mlx`, `mlmf-hf-config`, `mlmf-lora`, ranged and split-GGUF reads, Hub listing and hash verification, token and chat-template rows, and the `mlmf-stablehlo` readers). Research, not counsel.
-- Not covered and still owed: `mlmf-gptq`, `mlmf-exl2`, `mlmf-hf-tokenizer` and the pre-0.8 `mlmf-meta` / `mlmf-hf-layout`, which no earlier record held. The "re-sweep owed" line was replaced with that statement, not removed.
-- Limits: a general web search, not a patent database; claim text is Google Patents' machine conversion; Google returned HTTP 503 on claim fetches for about 15 minutes. No code changed.
+- Documentation only; no code changed.
 
 ## [0.12.0] - 2026-11-23
 
@@ -574,7 +569,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.26] - 2026-10-26
 
 ### Changed
-- Patent sweep record (private), Part E: the sweep for the `mlmf-oracle` design and the `mlmf-awq` read/write. ROADMAP S-60 and the oracle design page bar the two things that would bring the oracle closer to a constraint the PM set.
+- Documentation only; no code changed.
 
 ## [0.7.25] - 2026-10-25
 
@@ -589,7 +584,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.23] - 2026-10-25
 
 ### Changed
-- Patent sweep record (private), Part D: the sweep for `mlmf-tensor-names` (ROADMAP S-30).
+- Documentation only; no code changed.
 
 ## [0.7.22] - 2026-10-25
 
@@ -599,7 +594,7 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.21] - 2026-10-25
 
 ### Changed
-- Patent sweep record (private): re-sweep for `mlmf-gguf-arch` (ROADMAP S-59). Google Patents was throttled, so search was a general web search and the record says so.
+- Documentation only; no code changed.
 
 ## [0.7.20] - 2026-10-25
 
@@ -609,12 +604,12 @@ The `deny` job runs cargo-deny from the checksummed release binary of CodeRipper
 ## [0.7.19] - 2026-10-25
 
 ### Changed
-- Patent sweep record (private) redone: every independent claim of the first record re-read with the portfolio's `patent-claims.py`, the unread ones read, and the code removed before 0.7.0 (distributed loading, quantization and calibration, model cache, model-card generator, multimodal fusion, memory estimate) added to scope.
+- Documentation only; no code changed.
 
 ## [0.7.18] - 2026-10-25
 
 ### Added
-- Patent sweep record (private) of the `mlmf-*` workspace at 1f6e961 (limits stated in the record: general web search rather than a patent database, claims read through a paraphrasing page reader). Required before any publish by the portfolio patent-sweep process (board 286).
+- Documentation only; no code changed.
 
 ## [0.7.17] - 2026-10-25
 
