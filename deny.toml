@@ -17,7 +17,7 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
-    # webpki-roots 1.0.11 (via ureq 3.5.0 <- mlmf-source-hub): a permissive data licence for the Mozilla CA bundle.
+    # webpki-roots 1.0.11 (via ureq 3.6.0 <- mlmf-source-hub): a permissive data licence for the Mozilla CA bundle.
     "CDLA-Permissive-2.0",
 ]
 
