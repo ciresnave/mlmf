@@ -23,8 +23,12 @@
 //!
 //! The file is correct only if the caller writes [`StreamPlan::header`], then
 //! every tensor's bytes in the order [`StreamPlan::next`] reports, and calls
-//! [`StreamPlan::finish`]. The plan refuses a tensor out of order, of the
-//! wrong length, or a second time, and refuses `finish` while any is missing.
+//! [`StreamPlan::finish`]. For each tensor: [`StreamPlan::check`] before the
+//! write, then the write, then [`StreamPlan::accept`] only once the write
+//! succeeded. A write that fails is therefore never counted, so `finish`
+//! cannot vouch for a file missing part of a tensor. The plan refuses a
+//! tensor out of order, of the wrong length, or a second time, and refuses
+//! `finish` while any is missing.
 //! The bytes it is given are the caller's, already in the file's dtype; this
 //! module never converts them.
 
@@ -161,16 +165,15 @@ impl StreamPlan {
         self.order.len() - self.done
     }
 
-    /// Record that the tensor `name` of `len` bytes was written next.
-    ///
-    /// Call it before writing the bytes: a refusal means they must not be
-    /// written. A refused call changes nothing.
+    /// Say whether the tensor `name` of `len` bytes is the one the file
+    /// expects next, without recording anything. Call it BEFORE writing the
+    /// bytes: a refusal means they must not be written.
     ///
     /// # Errors
     ///
     /// [`StreamError::Complete`], [`StreamError::OutOfOrder`] or
     /// [`StreamError::LengthMismatch`].
-    pub fn accept(&mut self, name: &str, len: u64) -> Result<(), StreamError> {
+    pub fn check(&self, name: &str, len: u64) -> Result<(), StreamError> {
         let Some((expected, required)) = self.next() else {
             return Err(StreamError::Complete {
                 got: name.to_string(),
@@ -189,6 +192,24 @@ impl StreamPlan {
                 got: len,
             });
         }
+        Ok(())
+    }
+
+    /// Record that the tensor `name` of `len` bytes has been written in full.
+    ///
+    /// Call it AFTER the last byte of the tensor reached the sink, never
+    /// before: the plan cannot see I/O, so a tensor it counts as written
+    /// before the write is one `finish` would wrongly vouch for if the write
+    /// then failed. If a write fails, do not call this; the tensor stays the
+    /// next one expected and the sink holds part of it, so rewind the sink to
+    /// where the tensor began and write it again, or discard the file.
+    /// A refused call changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`StreamPlan::check`].
+    pub fn accept(&mut self, name: &str, len: u64) -> Result<(), StreamError> {
+        self.check(name, len)?;
         self.done += 1;
         Ok(())
     }
@@ -297,6 +318,26 @@ mod tests {
             plan.accept("b", 3),
             Err(StreamError::Complete { .. })
         ));
+        plan.finish().unwrap();
+    }
+
+    #[test]
+    fn a_write_that_failed_is_never_counted() {
+        let mut plan = StreamPlan::new(&specs(), NO_META).unwrap();
+        plan.check("a", 8).unwrap();
+        assert_eq!(plan.remaining(), 2, "check records nothing");
+        // The write of "a" fails here, so accept is not called.
+        assert!(matches!(
+            plan.check("b", 3),
+            Err(StreamError::OutOfOrder { .. })
+        ));
+        assert!(matches!(
+            plan.clone().finish(),
+            Err(StreamError::Unfinished { remaining: 2, .. })
+        ));
+        plan.check("a", 8).unwrap();
+        plan.accept("a", 8).unwrap();
+        plan.accept("b", 3).unwrap();
         plan.finish().unwrap();
     }
 

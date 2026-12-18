@@ -13,3 +13,5 @@ kind: streaming write plan, PEFT round trip, ROADMAP status rows
 - `ROADMAP.md` S-64: the status cell began "open" while its own text ends "S-64 complete"; it now says done. Checked: `list_files`, `fetch_to`, `fetch_to_with_progress` and `RemoteHash::verify` exist in `crates/mlmf-source-hub` at `origin/main`.
 
 ROADMAP rows only for S-05 (streaming write done; batch and compression export declined), S-31 (declined by CireSnave 688 B) and the two status fixes; no other code changed.
+
+- Contract notes: `StreamPlan::check` (before a tensor's write, records nothing) and `StreamPlan::accept` (after the write succeeded) are separate, so a failed write is never counted and `finish` cannot report a file complete that is missing part of a tensor. The PEFT round trip compares tensors (name, dtype, shape, bytes) and does not carry the header's `__metadata__`. `encode_header` now length-checks tensors before it checks names, so an input that is invalid in both ways reports the length error first; output for valid input is unchanged.

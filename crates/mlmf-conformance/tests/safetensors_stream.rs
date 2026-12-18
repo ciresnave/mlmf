@@ -65,71 +65,65 @@ fn fill(buf: &mut [u8], t: usize, start: u64) {
     }
 }
 
+const A_SHAPE: [usize; 2] = [2, 3];
+const B_SHAPE: [usize; 1] = [10];
+const C_SHAPE: [usize; 2] = [1, 1];
+
+fn one_shot_image(a: &[u8], b: &[u8], c: &[u8]) -> Vec<u8> {
+    let tensor = |name, dtype, shape, data| TensorToWrite {
+        name,
+        dtype,
+        shape,
+        data,
+    };
+    encode_safetensors(
+        &[
+            tensor("w.a", DType::F32, &A_SHAPE[..], a),
+            tensor("w.b", DType::U8, &B_SHAPE[..], b),
+            tensor("w.c", DType::F16, &C_SHAPE[..], c),
+        ],
+        Some(&[("format", "pt")]),
+    )
+    .expect("one shot")
+}
+
+/// Stream the three tensors to a file in plan order; returns how many.
+fn stream_to(path: &std::path::Path, a: &[u8], b: &[u8], c: &[u8]) -> usize {
+    let spec = |name, dtype, shape| TensorSpec { name, dtype, shape };
+    // Declared in a different order from the one-shot call on purpose.
+    let specs = [
+        spec("w.b", DType::U8, &B_SHAPE[..]),
+        spec("w.c", DType::F16, &C_SHAPE[..]),
+        spec("w.a", DType::F32, &A_SHAPE[..]),
+    ];
+    let mut plan = StreamPlan::new(&specs, Some(&[("format", "pt")])).expect("plan");
+    let mut file = std::fs::File::create(path).expect("create");
+    file.write_all(plan.header()).expect("header");
+    let mut written = 0usize;
+    while let Some((name, len)) = plan.next().map(|(n, l)| (n.to_owned(), l)) {
+        let data = match name.as_str() {
+            "w.a" => a,
+            "w.b" => b,
+            "w.c" => c,
+            other => panic!("unexpected tensor {other}"),
+        };
+        plan.check(&name, len).expect("check");
+        file.write_all(data).expect("data");
+        plan.accept(&name, len).expect("accept");
+        written += 1;
+    }
+    plan.finish().expect("finish");
+    written
+}
+
 #[test]
 fn a_streamed_file_equals_the_one_shot_image_and_reads_in_the_upstream_crate() {
     let a: Vec<u8> = (0..24u8).collect();
     let b: Vec<u8> = (100..110u8).collect();
     let c = [7u8, 8];
-    let one_shot = encode_safetensors(
-        &[
-            TensorToWrite {
-                name: "w.a",
-                dtype: DType::F32,
-                shape: &[2, 3],
-                data: &a,
-            },
-            TensorToWrite {
-                name: "w.b",
-                dtype: DType::U8,
-                shape: &[10],
-                data: &b,
-            },
-            TensorToWrite {
-                name: "w.c",
-                dtype: DType::F16,
-                shape: &[1, 1],
-                data: &c,
-            },
-        ],
-        Some(&[("format", "pt")]),
-    )
-    .expect("one shot");
-
-    let specs = [
-        TensorSpec {
-            name: "w.b",
-            dtype: DType::U8,
-            shape: &[10],
-        },
-        TensorSpec {
-            name: "w.c",
-            dtype: DType::F16,
-            shape: &[1, 1],
-        },
-        TensorSpec {
-            name: "w.a",
-            dtype: DType::F32,
-            shape: &[2, 3],
-        },
-    ];
-    let mut plan = StreamPlan::new(&specs, Some(&[("format", "pt")])).expect("plan");
+    let one_shot = one_shot_image(&a, &b, &c);
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("safetensors_stream.bin");
-    let mut file = std::fs::File::create(&path).expect("create");
-    file.write_all(plan.header()).expect("header");
-    let mut written = 0usize;
-    while let Some((name, len)) = plan.next().map(|(n, l)| (n.to_owned(), l)) {
-        let data: &[u8] = match name.as_str() {
-            "w.a" => &a,
-            "w.b" => &b,
-            "w.c" => &c,
-            other => panic!("unexpected tensor {other}"),
-        };
-        plan.accept(&name, len).expect("accept");
-        file.write_all(data).expect("data");
-        written += 1;
-    }
-    plan.finish().expect("finish");
-    drop(file);
+    let written = stream_to(&path, &a, &b, &c);
     assert_eq!(written, 3, "population: three tensors streamed");
 
     let on_disk = std::fs::read(&path).expect("read back");
@@ -140,6 +134,26 @@ fn a_streamed_file_equals_the_one_shot_image_and_reads_in_the_upstream_crate() {
     let st = safetensors::SafeTensors::deserialize(&on_disk).expect("upstream reads it");
     assert_eq!(st.names().len(), 3);
     assert_eq!(st.tensor("w.b").expect("w.b").data(), &b[..]);
+}
+
+/// The checksum the sink must reach, generated apart from the streamed
+/// buffer: the header, then every tensor's bytes from (tensor, position), so
+/// a dropped, repeated or misplaced chunk changes only the sink's sum.
+fn expected_checksum(header: &[u8], tensors: usize, per_tensor: u64) -> Fnv {
+    let mut expected = Fnv::new();
+    expected.feed(header);
+    let mut one = vec![0u8; 4096];
+    for tensor in 0..tensors {
+        let mut pos = 0u64;
+        while pos < per_tensor {
+            for (k, b) in one.iter_mut().enumerate() {
+                *b = byte_at(tensor, pos + k as u64);
+            }
+            expected.feed(&one);
+            pos += one.len() as u64;
+        }
+    }
+    expected
 }
 
 #[test]
@@ -168,24 +182,25 @@ fn a_quarter_gibibyte_streams_through_one_mebibyte() {
     };
     sink.write_all(plan.header()).expect("header");
     let header_len = sink.bytes;
+    let plan_header = plan.header().to_vec();
 
-    let mut expected = Fnv::new();
-    expected.feed(plan.header());
     let mut buf = vec![0u8; CHUNK];
     let mut t = 0usize;
     while let Some((name, len)) = plan.next().map(|(n, l)| (n.to_owned(), l)) {
         assert_eq!(len, PER_TENSOR);
-        plan.accept(&name, len).expect("accept");
+        plan.check(&name, len).expect("check");
         let mut at = 0u64;
         while at < len {
             fill(&mut buf, t, at);
             sink.write_all(&buf).expect("chunk");
-            expected.feed(&buf);
             at += CHUNK as u64;
         }
+        plan.accept(&name, len).expect("accept");
         t += 1;
     }
     plan.finish().expect("finish");
+
+    let expected = expected_checksum(&plan_header, TENSORS, PER_TENSOR);
 
     let total = TENSORS as u64 * PER_TENSOR;
     assert_eq!(t, TENSORS, "population: every tensor streamed");
