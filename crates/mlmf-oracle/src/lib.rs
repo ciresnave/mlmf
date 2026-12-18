@@ -9,7 +9,7 @@
 //! * **Never on a load path.** No crate that reads a model file depends on
 //!   this one.
 //! * **Names only, byte-exact.** No normalization of a name before it is
-//!   matched, proposed or looked up (ROADMAP S-60, patent sweep Part E, H34).
+//!   matched, proposed or looked up (ROADMAP S-60).
 //! * **No model-fail-then-ask loop.** An unplaced name stays absent
 //!   (ROADMAP S-60). A `human` entry is a person writing a row.
 //! * **A wrong guess must surface as an error or an absent value, never an
