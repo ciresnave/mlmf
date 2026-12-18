@@ -21,14 +21,19 @@ pub mod error;
 pub mod header;
 pub mod metadata;
 pub mod ranged;
+pub mod stream;
 pub mod tensors;
 
 pub use dtype::{dtype_of, name_of};
-pub use encode::{EncodeError, EncodedHeader, TensorToWrite, encode_header, encode_safetensors};
+pub use encode::{
+    EncodeError, EncodedHeader, TensorSpec, TensorToWrite, encode_header, encode_header_for_specs,
+    encode_safetensors,
+};
 pub use error::{SafetensorsError, Stage};
 pub use header::{Header, parse_header, parse_header_from};
 pub use metadata::{SafetensorsMetadata, parse_metadata};
 pub use ranged::{
     RangedTensors, UNKNOWN_LENGTH_HEADER_LIMIT, parse_header_ranged, parse_tensors_ranged,
 };
+pub use stream::{StreamError, StreamPlan};
 pub use tensors::{SafetensorsTensors, parse_tensors};

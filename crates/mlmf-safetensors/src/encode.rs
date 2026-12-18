@@ -48,6 +48,30 @@ pub struct TensorToWrite<'a> {
     pub data: &'a [u8],
 }
 
+/// One tensor's declaration without its bytes: what the header records.
+///
+/// A streaming writer takes these first and the bytes later, one tensor at a
+/// time, so the header can be written before any data exists.
+#[derive(Debug, Clone, Copy)]
+pub struct TensorSpec<'a> {
+    /// Tensor name, written byte-exact as a JSON key.
+    pub name: &'a str,
+    /// Element type the bytes will be encoded in.
+    pub dtype: DType,
+    /// Dimensions, outermost first. An empty slice is a scalar (one element).
+    pub shape: &'a [usize],
+}
+
+impl<'a> From<&TensorToWrite<'a>> for TensorSpec<'a> {
+    fn from(t: &TensorToWrite<'a>) -> Self {
+        TensorSpec {
+            name: t.name,
+            dtype: t.dtype,
+            shape: t.shape,
+        }
+    }
+}
+
 /// Why a set of tensors cannot be written as safetensors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -126,7 +150,7 @@ pub struct EncodedHeader {
 }
 
 /// Widest dtype first, then name: the order the data region follows.
-fn data_order(tensors: &[TensorToWrite<'_>]) -> Vec<usize> {
+fn data_order(tensors: &[TensorSpec<'_>]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..tensors.len()).collect();
     order.sort_by(|&a, &b| {
         let (ta, tb) = (&tensors[a], &tensors[b]);
@@ -151,8 +175,8 @@ fn metadata_block<K: AsRef<str>, V: AsRef<str>>(
     Some(serde_json::Value::Object(block))
 }
 
-/// Check one tensor and return the byte length its shape and dtype require.
-fn checked_len(t: &TensorToWrite<'_>) -> Result<u64, EncodeError> {
+/// The byte length a tensor's shape and dtype require.
+pub(crate) fn required_len(t: &TensorSpec<'_>) -> Result<u64, EncodeError> {
     if t.name == METADATA_KEY {
         return Err(EncodeError::ReservedName);
     }
@@ -164,26 +188,29 @@ fn checked_len(t: &TensorToWrite<'_>) -> Result<u64, EncodeError> {
         .iter()
         .try_fold(1u64, |acc, &d| acc.checked_mul(d as u64))
         .ok_or_else(overflow)?;
-    let expected = numel
+    numel
         .checked_mul(t.dtype.size() as u64)
-        .ok_or_else(overflow)?;
+        .ok_or_else(overflow)
+}
+
+/// Check that `data` is as long as its tensor's shape and dtype require.
+fn check_data_len(t: &TensorToWrite<'_>) -> Result<(), EncodeError> {
+    let expected = required_len(&TensorSpec::from(t))?;
     let got = t.data.len() as u64;
-    if got != expected {
-        return Err(EncodeError::LengthMismatch {
+    if got == expected {
+        Ok(())
+    } else {
+        Err(EncodeError::LengthMismatch {
             tensor: t.name.to_string(),
             expected,
             got,
-        });
+        })
     }
-    Ok(expected)
 }
 
 /// One tensor's header record and the offset its data ends at.
-fn tensor_entry(
-    t: &TensorToWrite<'_>,
-    offset: u64,
-) -> Result<(serde_json::Value, u64), EncodeError> {
-    let len = checked_len(t)?;
+fn tensor_entry(t: &TensorSpec<'_>, offset: u64) -> Result<(serde_json::Value, u64), EncodeError> {
+    let len = required_len(t)?;
     let dtype_name = name_of(t.dtype).ok_or_else(|| EncodeError::UnspelledDtype {
         tensor: t.name.to_string(),
         dtype: t.dtype,
@@ -245,14 +272,35 @@ where
     K: AsRef<str>,
     V: AsRef<str>,
 {
-    let order = data_order(tensors);
+    for t in tensors {
+        check_data_len(t)?;
+    }
+    let specs: Vec<TensorSpec<'_>> = tensors.iter().map(TensorSpec::from).collect();
+    encode_header_for_specs(&specs, metadata)
+}
+
+/// Build the length prefix and JSON header from declarations alone, before
+/// any tensor bytes exist. `order` in the result indexes `specs`.
+///
+/// # Errors
+///
+/// See [`EncodeError`]; nothing is produced for an input that fails.
+pub fn encode_header_for_specs<K, V>(
+    specs: &[TensorSpec<'_>],
+    metadata: Option<&[(K, V)]>,
+) -> Result<EncodedHeader, EncodeError>
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let order = data_order(specs);
     let mut entries = serde_json::Map::new();
     if let Some(block) = metadata_block(metadata) {
         entries.insert(METADATA_KEY.to_string(), block);
     }
     let mut offset: u64 = 0;
     for &i in &order {
-        let t = &tensors[i];
+        let t = &specs[i];
         let (record, end) = tensor_entry(t, offset)?;
         insert_unique(&mut entries, t.name, record)?;
         offset = end;
