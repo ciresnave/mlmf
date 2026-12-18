@@ -216,3 +216,47 @@ fn an_empty_file_is_an_empty_model_not_an_error() {
     assert_eq!(m.ir_version, None);
     assert!(m.initializers.is_empty());
 }
+
+/// One length-delimited protobuf field; every length here is under 128.
+fn ld(field: u8, body: &[u8]) -> Vec<u8> {
+    assert!(body.len() < 128);
+    let mut v = vec![(field << 3) | 2, body.len() as u8];
+    v.extend_from_slice(body);
+    v
+}
+
+fn graph_with_value_info() -> Vec<u8> {
+    let named = |n: &str| ld(1, n.as_bytes());
+    let mut graph = ld(2, b"g");
+    graph.extend(ld(10, b"about the graph"));
+    graph.extend(ld(13, &named("mid_a")));
+    graph.extend(ld(13, &named("mid_b")));
+    ld(7, &graph)
+}
+
+#[test]
+fn a_graphs_doc_string_and_value_infos_are_read_in_file_order() {
+    let m = parse_model(&graph_with_value_info()).unwrap();
+    assert_eq!(m.graph_doc_string.as_deref(), Some("about the graph"));
+    let names: Vec<_> = m.value_info.iter().map(|v| v.name.as_deref()).collect();
+    assert_eq!(names, [Some("mid_a"), Some("mid_b")], "population: two");
+    assert_eq!(m.inputs.len() + m.outputs.len(), 0, "not mistaken for io");
+}
+
+#[test]
+fn a_graph_that_writes_neither_reports_none_and_empty() {
+    let m = parse_model(&ld(7, &ld(2, b"g"))).unwrap();
+    assert_eq!(m.graph_doc_string, None);
+    assert!(m.value_info.is_empty());
+}
+
+#[test]
+fn sabotage_a_value_info_longer_than_its_graph_is_refused() {
+    let mut bytes = graph_with_value_info();
+    // The last value_info's length byte sits 8 from the end, before its
+    // 7-byte body (tag, length, "mid_b").
+    let at = bytes.len() - 8;
+    assert_eq!(bytes[at], 7, "anchor: the length byte was found");
+    bytes[at] = 100;
+    assert!(parse_model(&bytes).is_err());
+}

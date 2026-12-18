@@ -126,6 +126,11 @@ pub struct OnnxFile {
     pub graph_name: Option<String>,
     /// Each `NodeProto`, as a range of the input.
     pub nodes: Vec<Range<usize>>,
+    /// `GraphProto.doc_string`; `None` if the graph has none.
+    pub graph_doc_string: Option<String>,
+    /// `GraphProto.value_info` entries: the types and shapes a producer
+    /// recorded for intermediate values, as written.
+    pub value_info: Vec<ParsedValue>,
     /// Weights, in file order.
     pub initializers: Vec<OnnxTensor>,
     /// Graph inputs.
@@ -402,23 +407,26 @@ fn opset(body: &[u8], base: usize) -> Res<ParsedOpset> {
 
 struct Graph {
     name: Option<String>,
+    doc_string: Option<String>,
+    value_info: Vec<ParsedValue>,
     nodes: Vec<Range<usize>>,
     initializers: Vec<OnnxTensor>,
     inputs: Vec<ParsedValue>,
     outputs: Vec<ParsedValue>,
 }
 
-/// `node` (1) and `name` (2).
+/// `node` (1), `name` (2) and `doc_string` (10).
 fn graph_head(g: &mut Graph, f: &Field<'_>) -> Res<()> {
     match f.number {
         1 => g.nodes.push(f.span("GraphProto.node")?),
         2 => g.name = Some(string(f, "GraphProto.name")?),
+        10 => g.doc_string = Some(string(f, "GraphProto.doc_string")?),
         _ => {}
     }
     Ok(())
 }
 
-/// `initializer` (5), `input` (11) and `output` (12).
+/// `initializer` (5), `input` (11), `output` (12) and `value_info` (13).
 fn graph_lists(g: &mut Graph, f: &Field<'_>) -> Res<()> {
     match f.number {
         5 => {
@@ -433,6 +441,10 @@ fn graph_lists(g: &mut Graph, f: &Field<'_>) -> Res<()> {
             let (b, at) = f.bytes("GraphProto.output")?;
             g.outputs.push(value_info(b, at)?);
         }
+        13 => {
+            let (b, at) = f.bytes("GraphProto.value_info")?;
+            g.value_info.push(value_info(b, at)?);
+        }
         _ => {}
     }
     Ok(())
@@ -441,6 +453,8 @@ fn graph_lists(g: &mut Graph, f: &Field<'_>) -> Res<()> {
 fn graph(body: &[u8], base: usize) -> Res<Graph> {
     let mut g = Graph {
         name: None,
+        doc_string: None,
+        value_info: Vec::new(),
         nodes: Vec::new(),
         initializers: Vec::new(),
         inputs: Vec::new(),
@@ -474,6 +488,7 @@ fn model_body(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
             let (b, at) = f.bytes("ModelProto.graph")?;
             let g = graph(b, at)?;
             (m.graph_name, m.nodes) = (g.name, g.nodes);
+            (m.graph_doc_string, m.value_info) = (g.doc_string, g.value_info);
             (m.initializers, m.inputs, m.outputs) = (g.initializers, g.inputs, g.outputs);
         }
         8 => {
@@ -511,6 +526,8 @@ pub fn parse_model(file: &[u8]) -> Result<OnnxFile, ParseError> {
         metadata: Vec::new(),
         graph_name: None,
         nodes: Vec::new(),
+        graph_doc_string: None,
+        value_info: Vec::new(),
         initializers: Vec::new(),
         inputs: Vec::new(),
         outputs: Vec::new(),
