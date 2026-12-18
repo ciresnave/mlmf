@@ -220,7 +220,13 @@ fn an_empty_file_is_an_empty_model_not_an_error() {
 /// One length-delimited protobuf field; every length here is under 128.
 fn ld(field: u8, body: &[u8]) -> Vec<u8> {
     assert!(body.len() < 128);
-    let mut v = vec![(field << 3) | 2, body.len() as u8];
+    let tag = u32::from(field) << 3 | 2;
+    let mut v = if tag < 128 {
+        vec![tag as u8]
+    } else {
+        vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8]
+    };
+    v.push(body.len() as u8);
     v.extend_from_slice(body);
     v
 }
@@ -258,5 +264,124 @@ fn sabotage_a_value_info_longer_than_its_graph_is_refused() {
     let at = bytes.len() - 8;
     assert_eq!(bytes[at], 7, "anchor: the length byte was found");
     bytes[at] = 100;
+    assert!(parse_model(&bytes).is_err());
+}
+
+fn varint_field(field: u8, v: u8) -> Vec<u8> {
+    vec![field << 3, v]
+}
+
+/// A TensorProto with dims, a data type and `raw_data`.
+fn tensor_with(dims: u8, data_type: u8, raw: &[u8]) -> Vec<u8> {
+    let mut t = varint_field(1, dims);
+    t.extend(varint_field(2, data_type));
+    t.extend(ld(9, raw));
+    t
+}
+
+fn graph_with_annotation_and_sparse() -> Vec<u8> {
+    let entry = [ld(1, b"SCALE_TENSOR"), ld(2, b"w_scale")].concat();
+    let annotation = [ld(1, b"w"), ld(2, &entry)].concat();
+    let mut sparse = ld(1, &tensor_with(2, 1, &[1, 2, 3, 4, 5, 6, 7, 8]));
+    sparse.extend(ld(2, &tensor_with(2, 7, &[9u8; 16])));
+    sparse.extend(varint_field(3, 10));
+    let mut graph = ld(14, &annotation);
+    graph.extend(ld(15, &sparse));
+    ld(7, &graph)
+}
+
+#[test]
+fn a_quantization_annotation_and_a_sparse_initializer_are_reported_as_declared() {
+    let file = graph_with_annotation_and_sparse();
+    let m = parse_model(&file).unwrap();
+    assert_eq!(m.quantization_annotations.len(), 1, "population: one");
+    let a = &m.quantization_annotations[0];
+    assert_eq!(a.tensor_name.as_deref(), Some("w"));
+    assert_eq!(a.parameters, [("SCALE_TENSOR".into(), "w_scale".into())]);
+
+    assert_eq!(m.sparse_initializers.len(), 1, "population: one");
+    let s = &m.sparse_initializers[0];
+    assert_eq!(s.dims, [10]);
+    let (v, i) = (s.values.as_ref().unwrap(), s.indices.as_ref().unwrap());
+    assert_eq!((v.data_type, i.data_type), (Some(1), Some(7)));
+    let TensorData::Raw(r) = &v.data else {
+        panic!("values are raw bytes")
+    };
+    assert_eq!(&file[r.clone()], [1, 2, 3, 4, 5, 6, 7, 8], "not densified");
+    let TensorData::Raw(r) = &i.data else {
+        panic!("indices are raw bytes")
+    };
+    assert_eq!(r.len(), 16);
+    assert!(m.initializers.is_empty(), "not mistaken for a dense one");
+}
+
+#[test]
+fn a_sparse_initializer_missing_parts_reports_none_for_them() {
+    let m = parse_model(&ld(7, &ld(15, &varint_field(3, 4)))).unwrap();
+    let s = &m.sparse_initializers[0];
+    assert_eq!(
+        (s.dims.as_slice(), &s.values, &s.indices),
+        (&[4][..], &None, &None)
+    );
+}
+
+#[test]
+fn sabotage_an_annotation_longer_than_its_graph_is_refused() {
+    let mut bytes = graph_with_annotation_and_sparse();
+    // ModelProto.graph tag, its length, then the annotation's tag and length.
+    assert_eq!((bytes[0], bytes[2]), (0x3a, 0x72), "anchor: annotation tag");
+    bytes[3] = 120;
+    assert!(parse_model(&bytes).is_err());
+}
+
+fn model_with_function_and_training_info() -> Vec<u8> {
+    let opset = [ld(1, b"com.example"), varint_field(2, 3)].concat();
+    let mut f = ld(1, b"fn");
+    f.extend(ld(10, b"com.example"));
+    f.extend(ld(8, b"a function"));
+    f.extend(ld(4, b"x"));
+    f.extend(ld(4, b"y"));
+    f.extend(ld(5, b"z"));
+    f.extend(ld(7, b"nodebytes"));
+    f.extend(ld(9, &opset));
+    let mut m = ld(25, &f);
+    m.extend(ld(20, b"training"));
+    m
+}
+
+#[test]
+fn a_function_and_training_info_are_reported_as_declared() {
+    let file = model_with_function_and_training_info();
+    let m = parse_model(&file).unwrap();
+    assert_eq!((m.functions.len(), m.training_info.len()), (1, 1));
+    let f = &m.functions[0];
+    assert_eq!(f.name.as_deref(), Some("fn"));
+    assert_eq!(f.domain.as_deref(), Some("com.example"));
+    assert_eq!(f.doc_string.as_deref(), Some("a function"));
+    assert_eq!(
+        (f.inputs.as_slice(), f.outputs.as_slice()),
+        (&["x".to_string(), "y".into()][..], &["z".to_string()][..])
+    );
+    assert_eq!(&file[f.nodes[0].clone()], b"nodebytes", "nodes stay bytes");
+    assert_eq!(f.opset_imports[0].version, Some(3));
+    assert_eq!(&file[m.training_info[0].clone()], b"training");
+}
+
+#[test]
+fn a_model_with_neither_reports_empty() {
+    let m = parse_model(&ld(7, &ld(2, b"g"))).unwrap();
+    assert!(m.functions.is_empty() && m.training_info.is_empty());
+}
+
+#[test]
+fn sabotage_a_function_longer_than_the_file_is_refused() {
+    let mut bytes = model_with_function_and_training_info();
+    assert_eq!(
+        bytes[..2],
+        [0xca, 0x01],
+        "anchor: functions tag (25, length-delimited)"
+    );
+    assert!(bytes[2] < 120, "anchor: the length byte was found");
+    bytes[2] = 125;
     assert!(parse_model(&bytes).is_err());
 }
