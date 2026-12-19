@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-19
+
+### Added
+
+- `mlmf-onnx` reader: `OnnxFile::graph_doc_string`, `value_info`, `quantization_annotations` (`ParsedAnnotation`), `sparse_initializers` (`ParsedSparse`, never densified), `functions` (`ParsedFunction`) and `training_info` (byte ranges), reported as the file has them (absent is `None` or empty). `OnnxFile` is not `#[non_exhaustive]`, so code that builds one with a struct literal needs the new fields. Checked with hand-built protobuf and a sabotage; not compared against the reference `onnx` package, which is not installed here.
+- ROADMAP: S-69, S-70 and S-71 (the previously skipped `GraphProto` and `ModelProto` fields), all done.
+
 ## [0.12.9] - 2026-12-18
 
 ### Added
