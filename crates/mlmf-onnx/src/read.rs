@@ -105,6 +105,51 @@ pub struct ParsedOpset {
     pub version: Option<i64>,
 }
 
+/// A `TensorAnnotation` (`GraphProto.quantization_annotation`) as the file
+/// has it: which tensor, and the names of the tensors that hold its
+/// quantization parameters. Nothing here says how to use them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedAnnotation {
+    /// `tensor_name`; `None` if the entry has none.
+    pub tensor_name: Option<String>,
+    /// `quant_parameter_tensor_names`: (key, value) pairs in file order.
+    pub parameters: Vec<(String, String)>,
+}
+
+/// A `SparseTensorProto` (`GraphProto.sparse_initializer`) as the file has
+/// it. The values and indices are ordinary tensors, reported with byte
+/// ranges; nothing is densified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSparse {
+    /// `dims`: the dense shape the file declares.
+    pub dims: Vec<i64>,
+    /// `values`; `None` if the file has none.
+    pub values: Option<OnnxTensor>,
+    /// `indices`; `None` if the file has none.
+    pub indices: Option<OnnxTensor>,
+}
+
+/// A `FunctionProto` (`ModelProto.functions`) as the file has it: its
+/// declared name, interface and opsets, and its nodes as byte ranges. Nothing
+/// says what the function computes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFunction {
+    /// `name`; `None` if the file has none.
+    pub name: Option<String>,
+    /// `domain`; `None` if the file has none.
+    pub domain: Option<String>,
+    /// `doc_string`; `None` if the file has none.
+    pub doc_string: Option<String>,
+    /// `input` names, in file order.
+    pub inputs: Vec<String>,
+    /// `output` names, in file order.
+    pub outputs: Vec<String>,
+    /// Each `NodeProto`, as a range of the input.
+    pub nodes: Vec<Range<usize>>,
+    /// `opset_import` entries.
+    pub opset_imports: Vec<ParsedOpset>,
+}
+
 /// A model file, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnnxFile {
@@ -126,6 +171,19 @@ pub struct OnnxFile {
     pub graph_name: Option<String>,
     /// Each `NodeProto`, as a range of the input.
     pub nodes: Vec<Range<usize>>,
+    /// `GraphProto.doc_string`; `None` if the graph has none.
+    pub graph_doc_string: Option<String>,
+    /// `ModelProto.functions`, in file order.
+    pub functions: Vec<ParsedFunction>,
+    /// Each `ModelProto.training_info` message, as a range of the input.
+    pub training_info: Vec<Range<usize>>,
+    /// `GraphProto.quantization_annotation` entries, in file order.
+    pub quantization_annotations: Vec<ParsedAnnotation>,
+    /// `GraphProto.sparse_initializer` entries, in file order.
+    pub sparse_initializers: Vec<ParsedSparse>,
+    /// `GraphProto.value_info` entries: the types and shapes a producer
+    /// recorded for intermediate values, as written.
+    pub value_info: Vec<ParsedValue>,
     /// Weights, in file order.
     pub initializers: Vec<OnnxTensor>,
     /// Graph inputs.
@@ -401,24 +459,30 @@ fn opset(body: &[u8], base: usize) -> Res<ParsedOpset> {
 }
 
 struct Graph {
+    annotations: Vec<ParsedAnnotation>,
+    sparse: Vec<ParsedSparse>,
     name: Option<String>,
+    doc_string: Option<String>,
+    value_info: Vec<ParsedValue>,
     nodes: Vec<Range<usize>>,
     initializers: Vec<OnnxTensor>,
     inputs: Vec<ParsedValue>,
     outputs: Vec<ParsedValue>,
 }
 
-/// `node` (1) and `name` (2).
+/// `node` (1), `name` (2) and `doc_string` (10).
 fn graph_head(g: &mut Graph, f: &Field<'_>) -> Res<()> {
     match f.number {
         1 => g.nodes.push(f.span("GraphProto.node")?),
         2 => g.name = Some(string(f, "GraphProto.name")?),
+        10 => g.doc_string = Some(string(f, "GraphProto.doc_string")?),
         _ => {}
     }
     Ok(())
 }
 
-/// `initializer` (5), `input` (11) and `output` (12).
+/// `initializer` (5), `input` (11), `output` (12), `value_info` (13),
+/// `quantization_annotation` (14) and `sparse_initializer` (15).
 fn graph_lists(g: &mut Graph, f: &Field<'_>) -> Res<()> {
     match f.number {
         5 => {
@@ -433,14 +497,80 @@ fn graph_lists(g: &mut Graph, f: &Field<'_>) -> Res<()> {
             let (b, at) = f.bytes("GraphProto.output")?;
             g.outputs.push(value_info(b, at)?);
         }
+        13 => {
+            let (b, at) = f.bytes("GraphProto.value_info")?;
+            g.value_info.push(value_info(b, at)?);
+        }
+        14 => {
+            let (b, at) = f.bytes("GraphProto.quantization_annotation")?;
+            g.annotations.push(annotation(b, at)?);
+        }
+        15 => {
+            let (b, at) = f.bytes("GraphProto.sparse_initializer")?;
+            g.sparse.push(sparse(b, at)?);
+        }
         _ => {}
     }
     Ok(())
 }
 
+/// `TensorAnnotation`: `tensor_name` (1) and `quant_parameter_tensor_names` (2).
+fn annotation(body: &[u8], base: usize) -> Res<ParsedAnnotation> {
+    let mut out = ParsedAnnotation {
+        tensor_name: None,
+        parameters: Vec::new(),
+    };
+    walk(body, base, |f| {
+        match f.number {
+            1 => out.tensor_name = Some(string(f, "TensorAnnotation.tensor_name")?),
+            2 => {
+                let (b, at) = f.bytes("TensorAnnotation.quant_parameter_tensor_names")?;
+                out.parameters
+                    .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// `SparseTensorProto` `values` (1) and `indices` (2).
+fn sparse_part(out: &mut ParsedSparse, f: &Field<'_>) -> Res<()> {
+    let (slot, what) = match f.number {
+        1 => (&mut out.values, "SparseTensorProto.values"),
+        2 => (&mut out.indices, "SparseTensorProto.indices"),
+        _ => return Ok(()),
+    };
+    let (b, at) = f.bytes(what)?;
+    *slot = Some(tensor(b, at)?);
+    Ok(())
+}
+
+/// `SparseTensorProto`: `values` (1), `indices` (2) and `dims` (3).
+fn sparse(body: &[u8], base: usize) -> Res<ParsedSparse> {
+    let mut out = ParsedSparse {
+        dims: Vec::new(),
+        values: None,
+        indices: None,
+    };
+    walk(body, base, |f| {
+        sparse_part(&mut out, f)?;
+        if f.number == 3 {
+            f.ints("SparseTensorProto.dims", &mut out.dims)?;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 fn graph(body: &[u8], base: usize) -> Res<Graph> {
     let mut g = Graph {
+        annotations: Vec::new(),
+        sparse: Vec::new(),
         name: None,
+        doc_string: None,
+        value_info: Vec::new(),
         nodes: Vec::new(),
         initializers: Vec::new(),
         inputs: Vec::new(),
@@ -467,6 +597,72 @@ fn model_head(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
+/// `FunctionProto` `name` (1), `doc_string` (8) and `domain` (10).
+fn function_text(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        1 => out.name = Some(string(f, "FunctionProto.name")?),
+        8 => out.doc_string = Some(string(f, "FunctionProto.doc_string")?),
+        10 => out.domain = Some(string(f, "FunctionProto.domain")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `input` (4) and `output` (5).
+fn function_names(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        4 => out.inputs.push(string(f, "FunctionProto.input")?),
+        5 => out.outputs.push(string(f, "FunctionProto.output")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `node` (7) and `opset_import` (9).
+fn function_body(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        7 => out.nodes.push(f.span("FunctionProto.node")?),
+        9 => {
+            let (b, at) = f.bytes("FunctionProto.opset_import")?;
+            out.opset_imports.push(opset(b, at)?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto`, read field by field.
+fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
+    let mut out = ParsedFunction {
+        name: None,
+        domain: None,
+        doc_string: None,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        nodes: Vec::new(),
+        opset_imports: Vec::new(),
+    };
+    walk(body, base, |f| {
+        function_text(&mut out, f)?;
+        function_names(&mut out, f)?;
+        function_body(&mut out, f)
+    })?;
+    Ok(out)
+}
+
+/// `training_info` (20) and `functions` (25).
+fn model_extras(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        20 => m.training_info.push(f.span("ModelProto.training_info")?),
+        25 => {
+            let (b, at) = f.bytes("ModelProto.functions")?;
+            m.functions.push(function(b, at)?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// `graph` (7), `opset_import` (8) and `metadata_props` (14).
 fn model_body(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     match f.number {
@@ -474,6 +670,8 @@ fn model_body(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
             let (b, at) = f.bytes("ModelProto.graph")?;
             let g = graph(b, at)?;
             (m.graph_name, m.nodes) = (g.name, g.nodes);
+            (m.graph_doc_string, m.value_info) = (g.doc_string, g.value_info);
+            (m.quantization_annotations, m.sparse_initializers) = (g.annotations, g.sparse);
             (m.initializers, m.inputs, m.outputs) = (g.initializers, g.inputs, g.outputs);
         }
         8 => {
@@ -511,12 +709,19 @@ pub fn parse_model(file: &[u8]) -> Result<OnnxFile, ParseError> {
         metadata: Vec::new(),
         graph_name: None,
         nodes: Vec::new(),
+        graph_doc_string: None,
+        functions: Vec::new(),
+        training_info: Vec::new(),
+        quantization_annotations: Vec::new(),
+        sparse_initializers: Vec::new(),
+        value_info: Vec::new(),
         initializers: Vec::new(),
         inputs: Vec::new(),
         outputs: Vec::new(),
     };
     walk(file, 0, |f| {
         model_head(&mut m, f)?;
+        model_extras(&mut m, f)?;
         model_body(&mut m, f)
     })?;
     Ok(m)
