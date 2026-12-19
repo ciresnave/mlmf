@@ -535,6 +535,18 @@ fn annotation(body: &[u8], base: usize) -> Res<ParsedAnnotation> {
     Ok(out)
 }
 
+/// `SparseTensorProto` `values` (1) and `indices` (2).
+fn sparse_part(out: &mut ParsedSparse, f: &Field<'_>) -> Res<()> {
+    let (slot, what) = match f.number {
+        1 => (&mut out.values, "SparseTensorProto.values"),
+        2 => (&mut out.indices, "SparseTensorProto.indices"),
+        _ => return Ok(()),
+    };
+    let (b, at) = f.bytes(what)?;
+    *slot = Some(tensor(b, at)?);
+    Ok(())
+}
+
 /// `SparseTensorProto`: `values` (1), `indices` (2) and `dims` (3).
 fn sparse(body: &[u8], base: usize) -> Res<ParsedSparse> {
     let mut out = ParsedSparse {
@@ -543,17 +555,9 @@ fn sparse(body: &[u8], base: usize) -> Res<ParsedSparse> {
         indices: None,
     };
     walk(body, base, |f| {
-        match f.number {
-            1 => {
-                let (b, at) = f.bytes("SparseTensorProto.values")?;
-                out.values = Some(tensor(b, at)?);
-            }
-            2 => {
-                let (b, at) = f.bytes("SparseTensorProto.indices")?;
-                out.indices = Some(tensor(b, at)?);
-            }
-            3 => f.ints("SparseTensorProto.dims", &mut out.dims)?,
-            _ => {}
+        sparse_part(&mut out, f)?;
+        if f.number == 3 {
+            f.ints("SparseTensorProto.dims", &mut out.dims)?;
         }
         Ok(())
     })?;
@@ -593,8 +597,33 @@ fn model_head(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
-/// `FunctionProto`: `name` (1), `input` (4), `output` (5), `node` (7),
-/// `doc_string` (8), `opset_import` (9) and `domain` (10).
+/// `FunctionProto` `name` (1), `doc_string` (8) and `domain` (10).
+fn function_text(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        1 => out.name = Some(string(f, "FunctionProto.name")?),
+        8 => out.doc_string = Some(string(f, "FunctionProto.doc_string")?),
+        10 => out.domain = Some(string(f, "FunctionProto.domain")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `input` (4), `output` (5), `node` (7) and `opset_import` (9).
+fn function_lists(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        4 => out.inputs.push(string(f, "FunctionProto.input")?),
+        5 => out.outputs.push(string(f, "FunctionProto.output")?),
+        7 => out.nodes.push(f.span("FunctionProto.node")?),
+        9 => {
+            let (b, at) = f.bytes("FunctionProto.opset_import")?;
+            out.opset_imports.push(opset(b, at)?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto`, read field by field.
 fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
     let mut out = ParsedFunction {
         name: None,
@@ -606,20 +635,8 @@ fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
         opset_imports: Vec::new(),
     };
     walk(body, base, |f| {
-        match f.number {
-            1 => out.name = Some(string(f, "FunctionProto.name")?),
-            4 => out.inputs.push(string(f, "FunctionProto.input")?),
-            5 => out.outputs.push(string(f, "FunctionProto.output")?),
-            7 => out.nodes.push(f.span("FunctionProto.node")?),
-            8 => out.doc_string = Some(string(f, "FunctionProto.doc_string")?),
-            9 => {
-                let (b, at) = f.bytes("FunctionProto.opset_import")?;
-                out.opset_imports.push(opset(b, at)?);
-            }
-            10 => out.domain = Some(string(f, "FunctionProto.domain")?),
-            _ => {}
-        }
-        Ok(())
+        function_text(&mut out, f)?;
+        function_lists(&mut out, f)
     })?;
     Ok(out)
 }
