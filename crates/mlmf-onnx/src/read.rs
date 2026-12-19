@@ -608,11 +608,19 @@ fn function_text(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
-/// `FunctionProto` `input` (4), `output` (5), `node` (7) and `opset_import` (9).
-fn function_lists(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+/// `FunctionProto` `input` (4) and `output` (5).
+fn function_names(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     match f.number {
         4 => out.inputs.push(string(f, "FunctionProto.input")?),
         5 => out.outputs.push(string(f, "FunctionProto.output")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `node` (7) and `opset_import` (9).
+fn function_body(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
         7 => out.nodes.push(f.span("FunctionProto.node")?),
         9 => {
             let (b, at) = f.bytes("FunctionProto.opset_import")?;
@@ -636,7 +644,8 @@ fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
     };
     walk(body, base, |f| {
         function_text(&mut out, f)?;
-        function_lists(&mut out, f)
+        function_names(&mut out, f)?;
+        function_body(&mut out, f)
     })?;
     Ok(out)
 }
