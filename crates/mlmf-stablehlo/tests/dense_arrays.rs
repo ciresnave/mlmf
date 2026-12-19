@@ -71,10 +71,15 @@ fn a_bool_array_is_reported_as_stored_with_no_byte_width() {
 #[test]
 fn sabotage_a_blob_length_that_overruns_its_attribute_is_an_error() {
     let a = the("i8", 1);
-    // The blob is `length, bytes`: the length byte sits just before the data.
+    // The blob is `length, bytes`; MLIR's one-byte varint holds `value << 1 | 1`,
+    // so a length of 1 is the byte 3, and sits just before the data.
     let at = a.data.start as usize - 1;
-    assert_eq!(ARRAYS[at], 1, "anchor: the length byte was found");
+    assert_eq!(
+        ARRAYS[at],
+        (1 << 1) | 1,
+        "anchor: the length byte was found"
+    );
     let mut damaged = ARRAYS.to_vec();
-    damaged[at] = 9;
+    damaged[at] = (5 << 1) | 1;
     assert!(read_builtin_dense_arrays(&damaged).is_err());
 }
