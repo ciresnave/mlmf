@@ -6,6 +6,7 @@
 //! ```text
 //! DenseTypedElementsAttr    { code = 18, type: type ref, data: blob }    // blob = varint length + bytes
 //! DenseResourceElementsAttr { code = 16, type: type ref, handle: varint }
+//! DenseArrayAttr            { code = 17, elementType: type ref, size: varint, data: blob }   // `array<i32: 1, 2>`
 //! RankedTensorType          { code = 13, shape: svarint[], elementType: type ref }
 //! RankedTensorTypeWithEncoding { code = 14, encoding: attr ref, shape, elementType }
 //! IntegerType { code = 0, (width << 2) | signedness: varint }   // 0 signless, 1 signed, 2 unsigned
@@ -46,6 +47,7 @@ use crate::tensors::{
 };
 
 const ATTR_DENSE_RESOURCE: u64 = 16;
+const ATTR_DENSE_ARRAY: u64 = 17;
 const ATTR_DENSE_TYPED: u64 = 18;
 const TYPE_RANKED_TENSOR: u64 = 13;
 const TYPE_RANKED_TENSOR_WITH_ENCODING: u64 = 14;
@@ -371,6 +373,76 @@ fn constant(
         source,
         data,
     }))
+}
+
+/// One builtin `DenseArrayAttr` (`array<i32: 1, 2, 3>`): a flat array of one
+/// element type, with no shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDenseArray {
+    /// Index of the attribute among the file's attributes.
+    pub attribute: usize,
+    /// The builtin dialect's code for the element type, as in the file.
+    pub element_type_code: u64,
+    /// The element type's name when this crate knows it; `None` otherwise.
+    pub element_type: Option<String>,
+    /// Bytes per element for types whose width is a whole number of bytes;
+    /// `None` otherwise.
+    pub element_bytes: Option<u64>,
+    /// `size`: the element count the file declares.
+    pub count: u64,
+    /// Absolute byte range of the data in the file, as stored.
+    pub data: Range<u64>,
+}
+
+/// `DenseArrayAttr` fields after its code: `elementType`, `size`, then the blob.
+fn array(
+    m: &Module<'_>,
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinDenseArray>, TensorError> {
+    let b = entry_bytes(m.file, e);
+    let mut pos = 0;
+    if varint(b, &mut pos, "attribute")? != ATTR_DENSE_ARRAY {
+        return Ok(None);
+    }
+    let ty = varint(b, &mut pos, "dense array element type ref")?;
+    let count = varint(b, &mut pos, "dense array size")?;
+    let el = m
+        .type_entry(ty)
+        .filter(|t| m.is_ours(t))
+        .and_then(|t| element(entry_bytes(m.file, t)))
+        .ok_or(TensorError::Unsupported { attribute })?;
+    Ok(Some(BuiltinDenseArray {
+        attribute,
+        element_type_code: el.code,
+        element_type: el.name,
+        element_bytes: el.bytes,
+        count,
+        data: inline_data(e, b, pos)?,
+    }))
+}
+
+/// Read every builtin `DenseArrayAttr` in an MLIR bytecode file.
+///
+/// An array whose element type this crate cannot describe is an error, never
+/// skipped. The element count is the file's `size`; the crate does not check
+/// it against the byte length (an `i1` array, for one, is not whole bytes).
+///
+/// # Errors
+///
+/// [`TensorError`] when the container or an array entry cannot be read.
+pub fn read_builtin_dense_arrays(file: &[u8]) -> Result<Vec<BuiltinDenseArray>, TensorError> {
+    let Some(m) = Module::load(file, "builtin")? else {
+        return Ok(Vec::new());
+    };
+    let attrs = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let mut out = Vec::new();
+    for (attribute, e) in attrs.enumerate() {
+        if m.is_ours(e) {
+            out.extend(array(&m, attribute, e)?);
+        }
+    }
+    Ok(out)
 }
 
 /// Read every builtin dense constant (inline `DenseTypedElementsAttr` and
