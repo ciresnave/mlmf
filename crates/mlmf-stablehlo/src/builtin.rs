@@ -8,6 +8,7 @@
 //! DenseResourceElementsAttr { code = 16, type: type ref, handle: varint }
 //! DenseArrayAttr            { code = 17, elementType: type ref, size: varint, data: blob }   // `array<i32: 1, 2>`
 //! DenseStringElementsAttr  { code = 19, type: type ref, isSplat: varint, strings: string ref[] }   // 1 ref if splat, else one per element
+//! SparseElementsAttr       { code = 20, type: type ref, indices: attr ref, values: attr ref }   // both refs are dense constants
 //! RankedTensorType          { code = 13, shape: svarint[], elementType: type ref }
 //! RankedTensorTypeWithEncoding { code = 14, encoding: attr ref, shape, elementType }
 //! IntegerType { code = 0, (width << 2) | signedness: varint }   // 0 signless, 1 signed, 2 unsigned
@@ -51,6 +52,7 @@ const ATTR_DENSE_RESOURCE: u64 = 16;
 const ATTR_DENSE_ARRAY: u64 = 17;
 const ATTR_DENSE_TYPED: u64 = 18;
 const ATTR_DENSE_STRING: u64 = 19;
+const ATTR_SPARSE: u64 = 20;
 const TYPE_RANKED_TENSOR: u64 = 13;
 const TYPE_RANKED_TENSOR_WITH_ENCODING: u64 = 14;
 const SECTION_RESOURCE: u8 = 5;
@@ -541,6 +543,87 @@ pub fn read_builtin_dense_strings(file: &[u8]) -> Result<Vec<BuiltinDenseStrings
     for (attribute, e) in attrs.enumerate() {
         if m.is_ours(e) {
             out.extend(strings(&m, attribute, e)?);
+        }
+    }
+    Ok(out)
+}
+
+/// One builtin `SparseElementsAttr` (`sparse<[[0, 1]], [1.5]> : tensor<4x4xf32>`):
+/// the declared shape and two dense constants, returned as stored and never
+/// scattered into a dense tensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinSparse {
+    /// Index of the attribute among the file's attributes.
+    pub attribute: usize,
+    /// Dimensions of the whole tensor as declared.
+    pub shape: Vec<u64>,
+    /// The coordinates of the stored values (an integer tensor of shape `[n, rank]`).
+    pub indices: BuiltinDenseConstant,
+    /// The stored values, one per coordinate.
+    pub values: BuiltinDenseConstant,
+}
+
+/// The dense constant that attribute reference `r` names.
+fn dense_ref(
+    m: &Module<'_>,
+    res: &[Resource<'_>],
+    attribute: usize,
+    r: u64,
+) -> Result<BuiltinDenseConstant, TensorError> {
+    let i = usize::try_from(r).map_err(|_| TensorError::Malformed("sparse attribute ref"))?;
+    let entries = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let e = entries
+        .clone()
+        .nth(i)
+        .filter(|e| m.is_ours(e))
+        .ok_or(TensorError::Unsupported { attribute })?;
+    constant(m, res, i, e)?.ok_or(TensorError::Unsupported { attribute })
+}
+
+/// `SparseElementsAttr` fields after its code: type, indices, values.
+fn sparse(
+    m: &Module<'_>,
+    res: &[Resource<'_>],
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinSparse>, TensorError> {
+    let b = entry_bytes(m.file, e);
+    let mut pos = 0;
+    if varint(b, &mut pos, "attribute")? != ATTR_SPARSE {
+        return Ok(None);
+    }
+    let ty = varint(b, &mut pos, "sparse type ref")?;
+    let indices = varint(b, &mut pos, "sparse indices ref")?;
+    let values = varint(b, &mut pos, "sparse values ref")?;
+    if pos != b.len() {
+        return Err(TensorError::Malformed("bytes follow a sparse attribute"));
+    }
+    Ok(Some(BuiltinSparse {
+        attribute,
+        shape: tensor_shape(m, attribute, ty)?,
+        indices: dense_ref(m, res, attribute, indices)?,
+        values: dense_ref(m, res, attribute, values)?,
+    }))
+}
+
+/// Read every builtin `SparseElementsAttr` in an MLIR bytecode file.
+///
+/// Its indices and values must be dense constants this crate can describe;
+/// otherwise it is an error, never skipped.
+///
+/// # Errors
+///
+/// [`TensorError`] when the container or a sparse entry cannot be read.
+pub fn read_builtin_sparse_elements(file: &[u8]) -> Result<Vec<BuiltinSparse>, TensorError> {
+    let Some(m) = Module::load(file, "builtin")? else {
+        return Ok(Vec::new());
+    };
+    let res = resources(&m)?;
+    let attrs = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let mut out = Vec::new();
+    for (attribute, e) in attrs.enumerate() {
+        if m.is_ours(e) {
+            out.extend(sparse(&m, &res, attribute, e)?);
         }
     }
     Ok(out)
