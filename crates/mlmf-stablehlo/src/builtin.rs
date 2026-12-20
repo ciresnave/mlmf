@@ -465,6 +465,36 @@ fn element_count(shape: &[u64]) -> Option<u64> {
     shape.iter().try_fold(1u64, |n, d| n.checked_mul(*d))
 }
 
+/// The shape of the ranked tensor type `ty`; any other type is unsupported.
+fn tensor_shape(m: &Module<'_>, attribute: usize, ty: u64) -> Result<Vec<u64>, TensorError> {
+    let codes = (TYPE_RANKED_TENSOR, TYPE_RANKED_TENSOR_WITH_ENCODING);
+    let t = m.type_entry(ty).filter(|t| m.is_ours(t));
+    t.and_then(|t| ranked(entry_bytes(m.file, t), codes))
+        .map(|r| r.shape)
+        .ok_or(TensorError::Unsupported { attribute })
+}
+
+/// `n` string references from `b` at `pos`, which must end the entry.
+fn string_refs(
+    m: &Module<'_>,
+    b: &[u8],
+    mut pos: usize,
+    n: u64,
+) -> Result<Vec<String>, TensorError> {
+    // Each reference takes at least one byte, so a count beyond the bytes left is a lie.
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|n| *n <= b.len() - pos)
+        .ok_or(TensorError::Malformed("dense string count"))?;
+    let values = (0..n)
+        .map(|_| string(m, varint(b, &mut pos, "dense string ref")?).map(String::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    if pos != b.len() {
+        return Err(TensorError::Malformed("bytes follow dense strings"));
+    }
+    Ok(values)
+}
+
 /// `DenseStringElementsAttr` fields after its code: type, `isSplat`, string refs.
 fn strings(
     m: &Module<'_>,
@@ -477,32 +507,15 @@ fn strings(
         return Ok(None);
     }
     let ty = varint(b, &mut pos, "dense string type ref")?;
-    let shape = m
-        .type_entry(ty)
-        .filter(|t| m.is_ours(t))
-        .and_then(|t| {
-            let codes = (TYPE_RANKED_TENSOR, TYPE_RANKED_TENSOR_WITH_ENCODING);
-            ranked(entry_bytes(m.file, t), codes)
-        })
-        .map(|r| r.shape)
-        .ok_or(TensorError::Unsupported { attribute })?;
+    let shape = tensor_shape(m, attribute, ty)?;
     let splat = varint(b, &mut pos, "dense string splat flag")? != 0;
     let wanted = if splat {
         Some(1)
     } else {
         element_count(&shape)
     };
-    // Each reference takes at least one byte, so a count beyond the bytes left is a lie.
-    let n = wanted
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|n| *n <= b.len() - pos)
-        .ok_or(TensorError::Malformed("dense string count"))?;
-    let values = (0..n)
-        .map(|_| string(m, varint(b, &mut pos, "dense string ref")?).map(String::from))
-        .collect::<Result<Vec<_>, _>>()?;
-    if pos != b.len() {
-        return Err(TensorError::Malformed("bytes follow dense strings"));
-    }
+    let n = wanted.ok_or(TensorError::Malformed("dense string count"))?;
+    let values = string_refs(m, b, pos, n)?;
     Ok(Some(BuiltinDenseStrings {
         attribute,
         shape,
