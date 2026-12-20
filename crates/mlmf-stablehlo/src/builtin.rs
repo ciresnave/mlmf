@@ -7,6 +7,7 @@
 //! DenseTypedElementsAttr    { code = 18, type: type ref, data: blob }    // blob = varint length + bytes
 //! DenseResourceElementsAttr { code = 16, type: type ref, handle: varint }
 //! DenseArrayAttr            { code = 17, elementType: type ref, size: varint, data: blob }   // `array<i32: 1, 2>`
+//! DenseStringElementsAttr  { code = 19, type: type ref, isSplat: varint, strings: string ref[] }   // 1 ref if splat, else one per element
 //! RankedTensorType          { code = 13, shape: svarint[], elementType: type ref }
 //! RankedTensorTypeWithEncoding { code = 14, encoding: attr ref, shape, elementType }
 //! IntegerType { code = 0, (width << 2) | signedness: varint }   // 0 signless, 1 signed, 2 unsigned
@@ -49,6 +50,7 @@ use crate::tensors::{
 const ATTR_DENSE_RESOURCE: u64 = 16;
 const ATTR_DENSE_ARRAY: u64 = 17;
 const ATTR_DENSE_TYPED: u64 = 18;
+const ATTR_DENSE_STRING: u64 = 19;
 const TYPE_RANKED_TENSOR: u64 = 13;
 const TYPE_RANKED_TENSOR_WITH_ENCODING: u64 = 14;
 const SECTION_RESOURCE: u8 = 5;
@@ -440,6 +442,92 @@ pub fn read_builtin_dense_arrays(file: &[u8]) -> Result<Vec<BuiltinDenseArray>, 
     for (attribute, e) in attrs.enumerate() {
         if m.is_ours(e) {
             out.extend(array(&m, attribute, e)?);
+        }
+    }
+    Ok(out)
+}
+
+/// One builtin `DenseStringElementsAttr` (`dense<["ab", "cde"]> : tensor<2x!tf.string>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDenseStrings {
+    /// Index of the attribute among the file's attributes.
+    pub attribute: usize,
+    /// Dimensions as declared.
+    pub shape: Vec<u64>,
+    /// `true` when the file stores one string for every element.
+    pub splat: bool,
+    /// The strings as stored: one if `splat`, else one per element in file order.
+    pub values: Vec<String>,
+}
+
+/// Element count of `shape`, or `None` on overflow.
+fn element_count(shape: &[u64]) -> Option<u64> {
+    shape.iter().try_fold(1u64, |n, d| n.checked_mul(*d))
+}
+
+/// `DenseStringElementsAttr` fields after its code: type, `isSplat`, string refs.
+fn strings(
+    m: &Module<'_>,
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinDenseStrings>, TensorError> {
+    let b = entry_bytes(m.file, e);
+    let mut pos = 0;
+    if varint(b, &mut pos, "attribute")? != ATTR_DENSE_STRING {
+        return Ok(None);
+    }
+    let ty = varint(b, &mut pos, "dense string type ref")?;
+    let shape = m
+        .type_entry(ty)
+        .filter(|t| m.is_ours(t))
+        .and_then(|t| {
+            let codes = (TYPE_RANKED_TENSOR, TYPE_RANKED_TENSOR_WITH_ENCODING);
+            ranked(entry_bytes(m.file, t), codes)
+        })
+        .map(|r| r.shape)
+        .ok_or(TensorError::Unsupported { attribute })?;
+    let splat = varint(b, &mut pos, "dense string splat flag")? != 0;
+    let wanted = if splat {
+        Some(1)
+    } else {
+        element_count(&shape)
+    };
+    // Each reference takes at least one byte, so a count beyond the bytes left is a lie.
+    let n = wanted
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n <= b.len() - pos)
+        .ok_or(TensorError::Malformed("dense string count"))?;
+    let values = (0..n)
+        .map(|_| string(m, varint(b, &mut pos, "dense string ref")?).map(String::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    if pos != b.len() {
+        return Err(TensorError::Malformed("bytes follow dense strings"));
+    }
+    Ok(Some(BuiltinDenseStrings {
+        attribute,
+        shape,
+        splat,
+        values,
+    }))
+}
+
+/// Read every builtin `DenseStringElementsAttr` in an MLIR bytecode file.
+///
+/// A type that is not a ranked tensor is an error, never skipped. The element
+/// type (a dialect type such as `!tf.string`) is not reported.
+///
+/// # Errors
+///
+/// [`TensorError`] when the container or a string entry cannot be read.
+pub fn read_builtin_dense_strings(file: &[u8]) -> Result<Vec<BuiltinDenseStrings>, TensorError> {
+    let Some(m) = Module::load(file, "builtin")? else {
+        return Ok(Vec::new());
+    };
+    let attrs = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let mut out = Vec::new();
+    for (attribute, e) in attrs.enumerate() {
+        if m.is_ours(e) {
+            out.extend(strings(&m, attribute, e)?);
         }
     }
     Ok(out)

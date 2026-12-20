@@ -44,8 +44,8 @@ pub mod tensors;
 pub mod varint;
 
 pub use builtin::{
-    BuiltinDenseArray, BuiltinDenseConstant, DenseSource, read_builtin_dense_arrays,
-    read_builtin_dense_constants,
+    BuiltinDenseArray, BuiltinDenseConstant, BuiltinDenseStrings, DenseSource,
+    read_builtin_dense_arrays, read_builtin_dense_constants, read_builtin_dense_strings,
 };
 pub use bytecode::{
     BytecodeError, BytecodeFile, MAGIC, Section, SectionToWrite, encode_bytecode, parse_bytecode,
