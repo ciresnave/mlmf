@@ -177,6 +177,10 @@ pub struct OnnxFile {
     pub functions: Vec<ParsedFunction>,
     /// Each `ModelProto.training_info` message, as a range of the input.
     pub training_info: Vec<Range<usize>>,
+    /// `ModelProto.domain`, the reverse-DNS name of the model's producer domain.
+    pub domain: Option<String>,
+    /// Each `ModelProto.configuration` (`DeviceConfigurationProto`), as a range of the input.
+    pub configuration: Vec<Range<usize>>,
     /// `GraphProto.quantization_annotation` entries, in file order.
     pub quantization_annotations: Vec<ParsedAnnotation>,
     /// `GraphProto.sparse_initializer` entries, in file order.
@@ -650,10 +654,12 @@ fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
     Ok(out)
 }
 
-/// `training_info` (20) and `functions` (25).
+/// `domain` (4), `training_info` (20), `functions` (25) and `configuration` (26).
 fn model_extras(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     match f.number {
+        4 => m.domain = Some(string(f, "ModelProto.domain")?),
         20 => m.training_info.push(f.span("ModelProto.training_info")?),
+        26 => m.configuration.push(f.span("ModelProto.configuration")?),
         25 => {
             let (b, at) = f.bytes("ModelProto.functions")?;
             m.functions.push(function(b, at)?);
@@ -712,6 +718,8 @@ pub fn parse_model(file: &[u8]) -> Result<OnnxFile, ParseError> {
         graph_doc_string: None,
         functions: Vec::new(),
         training_info: Vec::new(),
+        domain: None,
+        configuration: Vec::new(),
         quantization_annotations: Vec::new(),
         sparse_initializers: Vec::new(),
         value_info: Vec::new(),

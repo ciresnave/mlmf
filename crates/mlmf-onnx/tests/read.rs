@@ -385,3 +385,25 @@ fn sabotage_a_function_longer_than_the_file_is_refused() {
     bytes[2] = 125;
     assert!(parse_model(&bytes).is_err());
 }
+
+#[test]
+fn a_models_domain_and_device_configurations_are_reported_as_declared() {
+    let mut file = ld(4, b"org.example");
+    file.extend(ld(26, b"cfg-one"));
+    file.extend(ld(26, b"cfg-two"));
+    let m = parse_model(&file).unwrap();
+    assert_eq!(m.domain.as_deref(), Some("org.example"));
+    assert_eq!(m.configuration.len(), 2);
+    assert_eq!(&file[m.configuration[1].clone()], b"cfg-two");
+    let none = parse_model(&ld(7, &ld(2, b"g"))).unwrap();
+    assert_eq!((none.domain, none.configuration.len()), (None, 0));
+}
+
+#[test]
+fn sabotage_a_domain_that_is_not_utf8_is_an_error() {
+    let mut file = ld(4, b"abc");
+    // tag 0x22 (field 4, length-delimited), length 3, then the text.
+    assert_eq!((file[0], file[1]), (0x22, 3), "anchor: the domain field");
+    file[2] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
