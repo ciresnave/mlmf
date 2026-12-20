@@ -6,6 +6,8 @@
 //! ```text
 //! DenseTypedElementsAttr    { code = 18, type: type ref, data: blob }    // blob = varint length + bytes
 //! DenseResourceElementsAttr { code = 16, type: type ref, handle: varint }
+//! DenseArrayAttr            { code = 17, elementType: type ref, size: varint, data: blob }   // `array<i32: 1, 2>`
+//! DenseStringElementsAttr  { code = 19, type: type ref, isSplat: varint, strings: string ref[] }   // 1 ref if splat, else one per element
 //! RankedTensorType          { code = 13, shape: svarint[], elementType: type ref }
 //! RankedTensorTypeWithEncoding { code = 14, encoding: attr ref, shape, elementType }
 //! IntegerType { code = 0, (width << 2) | signedness: varint }   // 0 signless, 1 signed, 2 unsigned
@@ -46,7 +48,9 @@ use crate::tensors::{
 };
 
 const ATTR_DENSE_RESOURCE: u64 = 16;
+const ATTR_DENSE_ARRAY: u64 = 17;
 const ATTR_DENSE_TYPED: u64 = 18;
+const ATTR_DENSE_STRING: u64 = 19;
 const TYPE_RANKED_TENSOR: u64 = 13;
 const TYPE_RANKED_TENSOR_WITH_ENCODING: u64 = 14;
 const SECTION_RESOURCE: u8 = 5;
@@ -371,6 +375,175 @@ fn constant(
         source,
         data,
     }))
+}
+
+/// One builtin `DenseArrayAttr` (`array<i32: 1, 2, 3>`): a flat array of one
+/// element type, with no shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDenseArray {
+    /// Index of the attribute among the file's attributes.
+    pub attribute: usize,
+    /// The builtin dialect's code for the element type, as in the file.
+    pub element_type_code: u64,
+    /// The element type's name when this crate knows it; `None` otherwise.
+    pub element_type: Option<String>,
+    /// Bytes per element for types whose width is a whole number of bytes;
+    /// `None` otherwise.
+    pub element_bytes: Option<u64>,
+    /// `size`: the element count the file declares.
+    pub count: u64,
+    /// Absolute byte range of the data in the file, as stored.
+    pub data: Range<u64>,
+}
+
+/// `DenseArrayAttr` fields after its code: `elementType`, `size`, then the blob.
+fn array(
+    m: &Module<'_>,
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinDenseArray>, TensorError> {
+    let b = entry_bytes(m.file, e);
+    let mut pos = 0;
+    if varint(b, &mut pos, "attribute")? != ATTR_DENSE_ARRAY {
+        return Ok(None);
+    }
+    let ty = varint(b, &mut pos, "dense array element type ref")?;
+    let count = varint(b, &mut pos, "dense array size")?;
+    let el = m
+        .type_entry(ty)
+        .filter(|t| m.is_ours(t))
+        .and_then(|t| element(entry_bytes(m.file, t)))
+        .ok_or(TensorError::Unsupported { attribute })?;
+    Ok(Some(BuiltinDenseArray {
+        attribute,
+        element_type_code: el.code,
+        element_type: el.name,
+        element_bytes: el.bytes,
+        count,
+        data: inline_data(e, b, pos)?,
+    }))
+}
+
+/// Read every builtin `DenseArrayAttr` in an MLIR bytecode file.
+///
+/// An array whose element type this crate cannot describe is an error, never
+/// skipped. The element count is the file's `size`; the crate does not check
+/// it against the byte length (an `i1` array, for one, is not whole bytes).
+///
+/// # Errors
+///
+/// [`TensorError`] when the container or an array entry cannot be read.
+pub fn read_builtin_dense_arrays(file: &[u8]) -> Result<Vec<BuiltinDenseArray>, TensorError> {
+    let Some(m) = Module::load(file, "builtin")? else {
+        return Ok(Vec::new());
+    };
+    let attrs = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let mut out = Vec::new();
+    for (attribute, e) in attrs.enumerate() {
+        if m.is_ours(e) {
+            out.extend(array(&m, attribute, e)?);
+        }
+    }
+    Ok(out)
+}
+
+/// One builtin `DenseStringElementsAttr` (`dense<["ab", "cde"]> : tensor<2x!tf.string>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDenseStrings {
+    /// Index of the attribute among the file's attributes.
+    pub attribute: usize,
+    /// Dimensions as declared.
+    pub shape: Vec<u64>,
+    /// `true` when the file stores one string for every element.
+    pub splat: bool,
+    /// The strings as stored: one if `splat`, else one per element in file order.
+    pub values: Vec<String>,
+}
+
+/// Element count of `shape`, or `None` on overflow.
+fn element_count(shape: &[u64]) -> Option<u64> {
+    shape.iter().try_fold(1u64, |n, d| n.checked_mul(*d))
+}
+
+/// The shape of the ranked tensor type `ty`; any other type is unsupported.
+fn tensor_shape(m: &Module<'_>, attribute: usize, ty: u64) -> Result<Vec<u64>, TensorError> {
+    let codes = (TYPE_RANKED_TENSOR, TYPE_RANKED_TENSOR_WITH_ENCODING);
+    let t = m.type_entry(ty).filter(|t| m.is_ours(t));
+    t.and_then(|t| ranked(entry_bytes(m.file, t), codes))
+        .map(|r| r.shape)
+        .ok_or(TensorError::Unsupported { attribute })
+}
+
+/// `n` string references from `b` at `pos`, which must end the entry.
+fn string_refs(
+    m: &Module<'_>,
+    b: &[u8],
+    mut pos: usize,
+    n: u64,
+) -> Result<Vec<String>, TensorError> {
+    // Each reference takes at least one byte, so a count beyond the bytes left is a lie.
+    let n = usize::try_from(n)
+        .ok()
+        .filter(|n| *n <= b.len() - pos)
+        .ok_or(TensorError::Malformed("dense string count"))?;
+    let values = (0..n)
+        .map(|_| string(m, varint(b, &mut pos, "dense string ref")?).map(String::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    if pos != b.len() {
+        return Err(TensorError::Malformed("bytes follow dense strings"));
+    }
+    Ok(values)
+}
+
+/// How many string references the attribute holds: one if a splat, else one per element.
+fn string_count(shape: &[u64], splat: bool) -> Result<u64, TensorError> {
+    let n = if splat { Some(1) } else { element_count(shape) };
+    n.ok_or(TensorError::Malformed("dense string count"))
+}
+
+/// `DenseStringElementsAttr` fields after its code: type, `isSplat`, string refs.
+fn strings(
+    m: &Module<'_>,
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinDenseStrings>, TensorError> {
+    let b = entry_bytes(m.file, e);
+    let mut pos = 0;
+    if varint(b, &mut pos, "attribute")? != ATTR_DENSE_STRING {
+        return Ok(None);
+    }
+    let ty = varint(b, &mut pos, "dense string type ref")?;
+    let shape = tensor_shape(m, attribute, ty)?;
+    let splat = varint(b, &mut pos, "dense string splat flag")? != 0;
+    let values = string_refs(m, b, pos, string_count(&shape, splat)?)?;
+    Ok(Some(BuiltinDenseStrings {
+        attribute,
+        shape,
+        splat,
+        values,
+    }))
+}
+
+/// Read every builtin `DenseStringElementsAttr` in an MLIR bytecode file.
+///
+/// A type that is not a ranked tensor is an error, never skipped. The element
+/// type (a dialect type such as `!tf.string`) is not reported.
+///
+/// # Errors
+///
+/// [`TensorError`] when the container or a string entry cannot be read.
+pub fn read_builtin_dense_strings(file: &[u8]) -> Result<Vec<BuiltinDenseStrings>, TensorError> {
+    let Some(m) = Module::load(file, "builtin")? else {
+        return Ok(Vec::new());
+    };
+    let attrs = m.entries.iter().filter(|e| e.kind == EntryKind::Attribute);
+    let mut out = Vec::new();
+    for (attribute, e) in attrs.enumerate() {
+        if m.is_ours(e) {
+            out.extend(strings(&m, attribute, e)?);
+        }
+    }
+    Ok(out)
 }
 
 /// Read every builtin dense constant (inline `DenseTypedElementsAttr` and
