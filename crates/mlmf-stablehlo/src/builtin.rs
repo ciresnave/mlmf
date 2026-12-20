@@ -495,6 +495,12 @@ fn string_refs(
     Ok(values)
 }
 
+/// How many string references the attribute holds: one if a splat, else one per element.
+fn string_count(shape: &[u64], splat: bool) -> Result<u64, TensorError> {
+    let n = if splat { Some(1) } else { element_count(shape) };
+    n.ok_or(TensorError::Malformed("dense string count"))
+}
+
 /// `DenseStringElementsAttr` fields after its code: type, `isSplat`, string refs.
 fn strings(
     m: &Module<'_>,
@@ -509,13 +515,7 @@ fn strings(
     let ty = varint(b, &mut pos, "dense string type ref")?;
     let shape = tensor_shape(m, attribute, ty)?;
     let splat = varint(b, &mut pos, "dense string splat flag")? != 0;
-    let wanted = if splat {
-        Some(1)
-    } else {
-        element_count(&shape)
-    };
-    let n = wanted.ok_or(TensorError::Malformed("dense string count"))?;
-    let values = string_refs(m, b, pos, n)?;
+    let values = string_refs(m, b, pos, string_count(&shape, splat)?)?;
     Ok(Some(BuiltinDenseStrings {
         attribute,
         shape,
