@@ -450,3 +450,38 @@ fn sabotage_a_function_overload_that_is_not_utf8_is_an_error() {
     file[5] = 0xff;
     assert!(parse_model(&file).is_err());
 }
+
+#[test]
+fn tensor_and_value_info_notes_are_reported_as_declared() {
+    let kv = |k: &[u8], v: &[u8]| [ld(1, k), ld(2, v)].concat();
+    let mut t = ld(8, b"w");
+    t.extend(ld(3, b"seg"));
+    t.extend(ld(12, b"a weight"));
+    t.extend(ld(16, &kv(b"tk", b"tv")));
+    let mut v = ld(1, b"x");
+    v.extend(ld(3, b"an input"));
+    v.extend(ld(4, &kv(b"vk", b"vv")));
+    let g = [ld(5, &t), ld(11, &v)].concat();
+    let file = ld(7, &g);
+    let m = parse_model(&file).unwrap();
+    let t = &m.initializers[0];
+    assert_eq!(t.doc_string.as_deref(), Some("a weight"));
+    assert_eq!(t.metadata, [("tk".to_string(), "tv".to_string())]);
+    assert_eq!(&file[t.segment.clone().unwrap()], b"seg");
+    let v = &m.inputs[0];
+    assert_eq!(v.doc_string.as_deref(), Some("an input"));
+    assert_eq!(v.metadata, [("vk".to_string(), "vv".to_string())]);
+}
+
+#[test]
+fn sabotage_a_tensor_doc_string_that_is_not_utf8_is_an_error() {
+    let mut file = ld(7, &ld(5, &ld(12, b"doc")));
+    // graph tag 0x3a, length, initializer tag 0x2a, length, doc_string tag 0x62, length 3, text.
+    assert_eq!(
+        (file[0], file[2], file[4], file[5]),
+        (0x3a, 0x2a, 0x62, 3),
+        "anchor: doc_string"
+    );
+    file[6] = 0xff;
+    assert!(parse_model(&file).is_err());
+}

@@ -79,6 +79,12 @@ pub struct OnnxTensor {
     pub dims: Vec<i64>,
     /// Where the elements are.
     pub data: TensorData,
+    /// `segment` (`TensorProto.Segment`), as a range of the input.
+    pub segment: Option<Range<usize>>,
+    /// `doc_string`; `None` if the file has none.
+    pub doc_string: Option<String>,
+    /// `metadata_props`, in file order.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// A graph input, output or value-info entry.
@@ -93,6 +99,10 @@ pub struct ParsedValue {
     /// The tensor shape. `None`: no shape in the file. A dimension with
     /// neither `dim_value` nor `dim_param` is `None` inside the vector.
     pub shape: Option<Shape>,
+    /// `doc_string`; `None` if the file has none.
+    pub doc_string: Option<String>,
+    /// `metadata_props`, in file order.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// An `opset_import` entry as the file has it.
@@ -362,23 +372,42 @@ fn type_proto(body: &[u8], base: usize, out: &mut ParsedValue) -> Res<()> {
     })
 }
 
+/// `ValueInfoProto` `doc_string` (3) and `metadata_props` (4).
+fn value_notes(out: &mut ParsedValue, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        3 => out.doc_string = Some(string(f, "ValueInfoProto.doc_string")?),
+        4 => {
+            let (b, at) = f.bytes("ValueInfoProto.metadata_props")?;
+            out.metadata
+                .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
     let mut out = ParsedValue {
         name: None,
         elem_type: None,
         dtype: None,
         shape: None,
+        doc_string: None,
+        metadata: Vec::new(),
     };
-    walk(body, base, |f| match f.number {
-        1 => {
-            out.name = Some(string(f, "ValueInfoProto.name")?);
-            Ok(())
+    walk(body, base, |f| {
+        value_notes(&mut out, f)?;
+        match f.number {
+            1 => {
+                out.name = Some(string(f, "ValueInfoProto.name")?);
+                Ok(())
+            }
+            2 => {
+                let (ty, at) = f.bytes("ValueInfoProto.type")?;
+                type_proto(ty, at, &mut out)
+            }
+            _ => Ok(()),
         }
-        2 => {
-            let (ty, at) = f.bytes("ValueInfoProto.type")?;
-            type_proto(ty, at, &mut out)
-        }
-        _ => Ok(()),
     })?;
     out.dtype = out.elem_type.and_then(dtype_of_onnx);
     Ok(out)
@@ -406,6 +435,21 @@ fn tensor_identity(t: &mut OnnxTensor, f: &Field<'_>) -> Res<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// `segment` (3), `doc_string` (12) and `metadata_props` (16).
+fn tensor_notes(t: &mut OnnxTensor, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        3 => t.segment = Some(f.span("TensorProto.segment")?),
+        12 => t.doc_string = Some(string(f, "TensorProto.doc_string")?),
+        16 => {
+            let (b, at) = f.bytes("TensorProto.metadata_props")?;
+            t.metadata
+                .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `raw_data` (9), `external_data` (13), `data_location` (14) and the typed
@@ -442,6 +486,9 @@ fn tensor(body: &[u8], base: usize) -> Res<OnnxTensor> {
         dtype: None,
         dims: Vec::new(),
         data: TensorData::Absent,
+        segment: None,
+        doc_string: None,
+        metadata: Vec::new(),
     };
     let mut x = TensorFields {
         raw: None,
@@ -451,6 +498,7 @@ fn tensor(body: &[u8], base: usize) -> Res<OnnxTensor> {
     };
     walk(body, base, |f| {
         tensor_identity(&mut t, f)?;
+        tensor_notes(&mut t, f)?;
         tensor_data(&mut x, f)
     })?;
     t.dtype = t.data_type.and_then(dtype_of_onnx);
