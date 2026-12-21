@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.2] - 2026-12-20
+
+### Added
+
+- `mlmf-stablehlo`: `read_builtin_sparse_elements` and `BuiltinSparse` (ROADMAP S-57 slice 6). Reads MLIR's builtin `SparseElementsAttr` (`sparse<[[0, 1]], [1.5]> : tensor<4x4xf32>`): the declared shape, the indices and the values as two dense constants with their byte ranges, as stored; nothing is scattered into a dense tensor. Checked against a file MLIR itself wrote (`crates/mlmf-stablehlo/tests/fixtures/sparse_elements.mlirbc`, made by `crates/mlmf-stablehlo/tests/make_sparse_fixture.py` with jaxlib 0.12.1, MLIR 24.0.0git), with a sabotage. One producer only.
+
 ## [0.13.1] - 2026-12-19
 
 ### Added
