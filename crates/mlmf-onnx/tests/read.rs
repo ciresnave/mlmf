@@ -407,3 +407,46 @@ fn sabotage_a_domain_that_is_not_utf8_is_an_error() {
     file[2] = 0xff;
     assert!(parse_model(&file).is_err());
 }
+
+fn model_with_more_function_and_graph_fields() -> Vec<u8> {
+    let kv = |k: &[u8], v: &[u8]| [ld(1, k), ld(2, v)].concat();
+    let mut f = ld(1, b"fn");
+    f.extend(ld(6, b"alpha"));
+    f.extend(ld(6, b"beta"));
+    f.extend(ld(11, b"attrproto"));
+    f.extend(ld(12, &ld(1, b"tmp")));
+    f.extend(ld(13, b"ov"));
+    f.extend(ld(14, &kv(b"fk", b"fv")));
+    let mut g = ld(2, b"g");
+    g.extend(ld(16, &kv(b"gk", b"gv")));
+    let mut m = ld(7, &g);
+    m.extend(ld(25, &f));
+    m
+}
+
+#[test]
+fn function_attributes_overload_value_info_and_metadata_are_reported() {
+    let file = model_with_more_function_and_graph_fields();
+    let m = parse_model(&file).unwrap();
+    assert_eq!(m.graph_metadata, [("gk".to_string(), "gv".to_string())]);
+    let f = &m.functions[0];
+    assert_eq!(f.attributes, ["alpha", "beta"]);
+    assert_eq!(&file[f.attribute_protos[0].clone()], b"attrproto");
+    assert_eq!(f.value_info[0].name.as_deref(), Some("tmp"));
+    assert_eq!(f.overload.as_deref(), Some("ov"));
+    assert_eq!(f.metadata, [("fk".to_string(), "fv".to_string())]);
+}
+
+#[test]
+fn sabotage_a_function_overload_that_is_not_utf8_is_an_error() {
+    let mut file = ld(25, &ld(13, b"ov"));
+    // ModelProto.functions tag (two bytes, 0xca 0x01) and length, then the
+    // overload's tag 0x6a, its length, and its text.
+    assert_eq!(
+        (file[0], file[1], file[3], file[4]),
+        (0xca, 1, 0x6a, 2),
+        "anchor: overload"
+    );
+    file[5] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
