@@ -580,14 +580,9 @@ fn dense_ref(
     constant(m, res, i, e)?.ok_or(TensorError::Unsupported { attribute })
 }
 
-/// `SparseElementsAttr` fields after its code: type, indices, values.
-fn sparse(
-    m: &Module<'_>,
-    res: &[Resource<'_>],
-    attribute: usize,
-    e: &AttrTypeEntry,
-) -> Result<Option<BuiltinSparse>, TensorError> {
-    let b = entry_bytes(m.file, e);
+/// `SparseElementsAttr` as `(type, indices, values)` references; `None` if
+/// `b` is another attribute.
+fn sparse_refs(b: &[u8]) -> Result<Option<(u64, u64, u64)>, TensorError> {
     let mut pos = 0;
     if varint(b, &mut pos, "attribute")? != ATTR_SPARSE {
         return Ok(None);
@@ -598,6 +593,19 @@ fn sparse(
     if pos != b.len() {
         return Err(TensorError::Malformed("bytes follow a sparse attribute"));
     }
+    Ok(Some((ty, indices, values)))
+}
+
+/// `SparseElementsAttr` fields after its code: type, indices, values.
+fn sparse(
+    m: &Module<'_>,
+    res: &[Resource<'_>],
+    attribute: usize,
+    e: &AttrTypeEntry,
+) -> Result<Option<BuiltinSparse>, TensorError> {
+    let Some((ty, indices, values)) = sparse_refs(entry_bytes(m.file, e))? else {
+        return Ok(None);
+    };
     Ok(Some(BuiltinSparse {
         attribute,
         shape: tensor_shape(m, attribute, ty)?,
