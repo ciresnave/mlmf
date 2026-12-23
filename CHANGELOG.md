@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-23
+
+### Added
+
+- `mlmf-onnx`: `OnnxFile::domain` (`ModelProto.domain`) and `OnnxFile::configuration` (each `ModelProto.configuration` message, as a byte range). Found by comparing `ModelProto` field by field with `onnx.proto3` on `main` (read 2026-12-20): `ModelProto` is now fully read. Also added: `OnnxFile::graph_metadata` (`GraphProto.metadata_props`) and, on `ParsedFunction`, `overload`, `attributes`, `attribute_protos` (byte ranges), `value_info` and `metadata`; `GraphProto` and `FunctionProto` are now fully read. `OnnxTensor` gains `segment` (a byte range), `doc_string` and `metadata`, and `ParsedValue` gains `doc_string` and `metadata`. `TypeProto` types other than `tensor_type`, `TypeProto.denotation` and `Dimension.denotation` are still unread; they are listed in the ROADMAP S-71 row. A non-UTF-8 domain is an error, with a sabotage test that asserts its anchor first. Adding public fields to `OnnxFile`, `ParsedFunction`, `OnnxTensor` and `ParsedValue` is Breaking for code that builds one by struct literal.
+
 ## [0.13.2] - 2026-12-20
 
 ### Added

@@ -385,3 +385,103 @@ fn sabotage_a_function_longer_than_the_file_is_refused() {
     bytes[2] = 125;
     assert!(parse_model(&bytes).is_err());
 }
+
+#[test]
+fn a_models_domain_and_device_configurations_are_reported_as_declared() {
+    let mut file = ld(4, b"org.example");
+    file.extend(ld(26, b"cfg-one"));
+    file.extend(ld(26, b"cfg-two"));
+    let m = parse_model(&file).unwrap();
+    assert_eq!(m.domain.as_deref(), Some("org.example"));
+    assert_eq!(m.configuration.len(), 2);
+    assert_eq!(&file[m.configuration[1].clone()], b"cfg-two");
+    let none = parse_model(&ld(7, &ld(2, b"g"))).unwrap();
+    assert_eq!((none.domain, none.configuration.len()), (None, 0));
+}
+
+#[test]
+fn sabotage_a_domain_that_is_not_utf8_is_an_error() {
+    let mut file = ld(4, b"abc");
+    // tag 0x22 (field 4, length-delimited), length 3, then the text.
+    assert_eq!((file[0], file[1]), (0x22, 3), "anchor: the domain field");
+    file[2] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
+
+fn model_with_more_function_and_graph_fields() -> Vec<u8> {
+    let kv = |k: &[u8], v: &[u8]| [ld(1, k), ld(2, v)].concat();
+    let mut f = ld(1, b"fn");
+    f.extend(ld(6, b"alpha"));
+    f.extend(ld(6, b"beta"));
+    f.extend(ld(11, b"attrproto"));
+    f.extend(ld(12, &ld(1, b"tmp")));
+    f.extend(ld(13, b"ov"));
+    f.extend(ld(14, &kv(b"fk", b"fv")));
+    let mut g = ld(2, b"g");
+    g.extend(ld(16, &kv(b"gk", b"gv")));
+    let mut m = ld(7, &g);
+    m.extend(ld(25, &f));
+    m
+}
+
+#[test]
+fn function_attributes_overload_value_info_and_metadata_are_reported() {
+    let file = model_with_more_function_and_graph_fields();
+    let m = parse_model(&file).unwrap();
+    assert_eq!(m.graph_metadata, [("gk".to_string(), "gv".to_string())]);
+    let f = &m.functions[0];
+    assert_eq!(f.attributes, ["alpha", "beta"]);
+    assert_eq!(&file[f.attribute_protos[0].clone()], b"attrproto");
+    assert_eq!(f.value_info[0].name.as_deref(), Some("tmp"));
+    assert_eq!(f.overload.as_deref(), Some("ov"));
+    assert_eq!(f.metadata, [("fk".to_string(), "fv".to_string())]);
+}
+
+#[test]
+fn sabotage_a_function_overload_that_is_not_utf8_is_an_error() {
+    let mut file = ld(25, &ld(13, b"ov"));
+    // ModelProto.functions tag (two bytes, 0xca 0x01) and length, then the
+    // overload's tag 0x6a, its length, and its text.
+    assert_eq!(
+        (file[0], file[1], file[3], file[4]),
+        (0xca, 1, 0x6a, 2),
+        "anchor: overload"
+    );
+    file[5] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
+
+#[test]
+fn tensor_and_value_info_notes_are_reported_as_declared() {
+    let kv = |k: &[u8], v: &[u8]| [ld(1, k), ld(2, v)].concat();
+    let mut t = ld(8, b"w");
+    t.extend(ld(3, b"seg"));
+    t.extend(ld(12, b"a weight"));
+    t.extend(ld(16, &kv(b"tk", b"tv")));
+    let mut v = ld(1, b"x");
+    v.extend(ld(3, b"an input"));
+    v.extend(ld(4, &kv(b"vk", b"vv")));
+    let g = [ld(5, &t), ld(11, &v)].concat();
+    let file = ld(7, &g);
+    let m = parse_model(&file).unwrap();
+    let t = &m.initializers[0];
+    assert_eq!(t.doc_string.as_deref(), Some("a weight"));
+    assert_eq!(t.metadata, [("tk".to_string(), "tv".to_string())]);
+    assert_eq!(&file[t.segment.clone().unwrap()], b"seg");
+    let v = &m.inputs[0];
+    assert_eq!(v.doc_string.as_deref(), Some("an input"));
+    assert_eq!(v.metadata, [("vk".to_string(), "vv".to_string())]);
+}
+
+#[test]
+fn sabotage_a_tensor_doc_string_that_is_not_utf8_is_an_error() {
+    let mut file = ld(7, &ld(5, &ld(12, b"doc")));
+    // graph tag 0x3a, length, initializer tag 0x2a, length, doc_string tag 0x62, length 3, text.
+    assert_eq!(
+        (file[0], file[2], file[4], file[5]),
+        (0x3a, 0x2a, 0x62, 3),
+        "anchor: doc_string"
+    );
+    file[6] = 0xff;
+    assert!(parse_model(&file).is_err());
+}

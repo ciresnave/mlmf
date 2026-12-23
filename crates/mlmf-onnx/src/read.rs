@@ -79,6 +79,12 @@ pub struct OnnxTensor {
     pub dims: Vec<i64>,
     /// Where the elements are.
     pub data: TensorData,
+    /// `segment` (`TensorProto.Segment`), as a range of the input.
+    pub segment: Option<Range<usize>>,
+    /// `doc_string`; `None` if the file has none.
+    pub doc_string: Option<String>,
+    /// `metadata_props`, in file order.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// A graph input, output or value-info entry.
@@ -93,6 +99,10 @@ pub struct ParsedValue {
     /// The tensor shape. `None`: no shape in the file. A dimension with
     /// neither `dim_value` nor `dim_param` is `None` inside the vector.
     pub shape: Option<Shape>,
+    /// `doc_string`; `None` if the file has none.
+    pub doc_string: Option<String>,
+    /// `metadata_props`, in file order.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// An `opset_import` entry as the file has it.
@@ -148,6 +158,16 @@ pub struct ParsedFunction {
     pub nodes: Vec<Range<usize>>,
     /// `opset_import` entries.
     pub opset_imports: Vec<ParsedOpset>,
+    /// `overload`; `None` if the file has none.
+    pub overload: Option<String>,
+    /// `attribute` names, in file order.
+    pub attributes: Vec<String>,
+    /// Each `attribute_proto` (`AttributeProto`), as a range of the input.
+    pub attribute_protos: Vec<Range<usize>>,
+    /// `value_info` entries, in file order.
+    pub value_info: Vec<ParsedValue>,
+    /// `metadata_props`, in file order.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// A model file, read.
@@ -177,6 +197,12 @@ pub struct OnnxFile {
     pub functions: Vec<ParsedFunction>,
     /// Each `ModelProto.training_info` message, as a range of the input.
     pub training_info: Vec<Range<usize>>,
+    /// `ModelProto.domain`, the reverse-DNS name of the model's producer domain.
+    pub domain: Option<String>,
+    /// Each `ModelProto.configuration` (`DeviceConfigurationProto`), as a range of the input.
+    pub configuration: Vec<Range<usize>>,
+    /// `GraphProto.metadata_props`, in file order.
+    pub graph_metadata: Vec<(String, String)>,
     /// `GraphProto.quantization_annotation` entries, in file order.
     pub quantization_annotations: Vec<ParsedAnnotation>,
     /// `GraphProto.sparse_initializer` entries, in file order.
@@ -346,23 +372,42 @@ fn type_proto(body: &[u8], base: usize, out: &mut ParsedValue) -> Res<()> {
     })
 }
 
+/// `ValueInfoProto` `doc_string` (3) and `metadata_props` (4).
+fn value_notes(out: &mut ParsedValue, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        3 => out.doc_string = Some(string(f, "ValueInfoProto.doc_string")?),
+        4 => {
+            let (b, at) = f.bytes("ValueInfoProto.metadata_props")?;
+            out.metadata
+                .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
     let mut out = ParsedValue {
         name: None,
         elem_type: None,
         dtype: None,
         shape: None,
+        doc_string: None,
+        metadata: Vec::new(),
     };
-    walk(body, base, |f| match f.number {
-        1 => {
-            out.name = Some(string(f, "ValueInfoProto.name")?);
-            Ok(())
+    walk(body, base, |f| {
+        value_notes(&mut out, f)?;
+        match f.number {
+            1 => {
+                out.name = Some(string(f, "ValueInfoProto.name")?);
+                Ok(())
+            }
+            2 => {
+                let (ty, at) = f.bytes("ValueInfoProto.type")?;
+                type_proto(ty, at, &mut out)
+            }
+            _ => Ok(()),
         }
-        2 => {
-            let (ty, at) = f.bytes("ValueInfoProto.type")?;
-            type_proto(ty, at, &mut out)
-        }
-        _ => Ok(()),
     })?;
     out.dtype = out.elem_type.and_then(dtype_of_onnx);
     Ok(out)
@@ -390,6 +435,21 @@ fn tensor_identity(t: &mut OnnxTensor, f: &Field<'_>) -> Res<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// `segment` (3), `doc_string` (12) and `metadata_props` (16).
+fn tensor_notes(t: &mut OnnxTensor, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        3 => t.segment = Some(f.span("TensorProto.segment")?),
+        12 => t.doc_string = Some(string(f, "TensorProto.doc_string")?),
+        16 => {
+            let (b, at) = f.bytes("TensorProto.metadata_props")?;
+            t.metadata
+                .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `raw_data` (9), `external_data` (13), `data_location` (14) and the typed
@@ -426,6 +486,9 @@ fn tensor(body: &[u8], base: usize) -> Res<OnnxTensor> {
         dtype: None,
         dims: Vec::new(),
         data: TensorData::Absent,
+        segment: None,
+        doc_string: None,
+        metadata: Vec::new(),
     };
     let mut x = TensorFields {
         raw: None,
@@ -435,6 +498,7 @@ fn tensor(body: &[u8], base: usize) -> Res<OnnxTensor> {
     };
     walk(body, base, |f| {
         tensor_identity(&mut t, f)?;
+        tensor_notes(&mut t, f)?;
         tensor_data(&mut x, f)
     })?;
     t.dtype = t.data_type.and_then(dtype_of_onnx);
@@ -464,6 +528,7 @@ struct Graph {
     name: Option<String>,
     doc_string: Option<String>,
     value_info: Vec<ParsedValue>,
+    metadata: Vec<(String, String)>,
     nodes: Vec<Range<usize>>,
     initializers: Vec<OnnxTensor>,
     inputs: Vec<ParsedValue>,
@@ -477,6 +542,16 @@ fn graph_head(g: &mut Graph, f: &Field<'_>) -> Res<()> {
         2 => g.name = Some(string(f, "GraphProto.name")?),
         10 => g.doc_string = Some(string(f, "GraphProto.doc_string")?),
         _ => {}
+    }
+    Ok(())
+}
+
+/// `metadata_props` (16).
+fn graph_props(g: &mut Graph, f: &Field<'_>) -> Res<()> {
+    if f.number == 16 {
+        let (b, at) = f.bytes("GraphProto.metadata_props")?;
+        g.metadata
+            .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
     }
     Ok(())
 }
@@ -571,6 +646,7 @@ fn graph(body: &[u8], base: usize) -> Res<Graph> {
         name: None,
         doc_string: None,
         value_info: Vec::new(),
+        metadata: Vec::new(),
         nodes: Vec::new(),
         initializers: Vec::new(),
         inputs: Vec::new(),
@@ -578,6 +654,7 @@ fn graph(body: &[u8], base: usize) -> Res<Graph> {
     };
     walk(body, base, |f| {
         graph_head(&mut g, f)?;
+        graph_props(&mut g, f)?;
         graph_lists(&mut g, f)
     })?;
     Ok(g)
@@ -618,6 +695,41 @@ fn function_names(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
+/// `FunctionProto` `attribute` (6) and `attribute_proto` (11).
+fn function_attrs(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        6 => out.attributes.push(string(f, "FunctionProto.attribute")?),
+        11 => out
+            .attribute_protos
+            .push(f.span("FunctionProto.attribute_proto")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `value_info` (12) and `overload` (13).
+fn function_props(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    match f.number {
+        12 => {
+            let (b, at) = f.bytes("FunctionProto.value_info")?;
+            out.value_info.push(value_info(b, at)?);
+        }
+        13 => out.overload = Some(string(f, "FunctionProto.overload")?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `metadata_props` (14).
+fn function_metadata(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    if f.number == 14 {
+        let (b, at) = f.bytes("FunctionProto.metadata_props")?;
+        out.metadata
+            .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
+    }
+    Ok(())
+}
+
 /// `FunctionProto` `node` (7) and `opset_import` (9).
 fn function_body(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     match f.number {
@@ -641,19 +753,29 @@ fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
         outputs: Vec::new(),
         nodes: Vec::new(),
         opset_imports: Vec::new(),
+        overload: None,
+        attributes: Vec::new(),
+        attribute_protos: Vec::new(),
+        value_info: Vec::new(),
+        metadata: Vec::new(),
     };
     walk(body, base, |f| {
         function_text(&mut out, f)?;
         function_names(&mut out, f)?;
-        function_body(&mut out, f)
+        function_body(&mut out, f)?;
+        function_attrs(&mut out, f)?;
+        function_props(&mut out, f)?;
+        function_metadata(&mut out, f)
     })?;
     Ok(out)
 }
 
-/// `training_info` (20) and `functions` (25).
+/// `domain` (4), `training_info` (20), `functions` (25) and `configuration` (26).
 fn model_extras(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     match f.number {
+        4 => m.domain = Some(string(f, "ModelProto.domain")?),
         20 => m.training_info.push(f.span("ModelProto.training_info")?),
+        26 => m.configuration.push(f.span("ModelProto.configuration")?),
         25 => {
             let (b, at) = f.bytes("ModelProto.functions")?;
             m.functions.push(function(b, at)?);
@@ -663,16 +785,21 @@ fn model_extras(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Move what the graph read into the model.
+fn take_graph(m: &mut OnnxFile, g: Graph) {
+    (m.graph_name, m.nodes) = (g.name, g.nodes);
+    (m.graph_doc_string, m.value_info) = (g.doc_string, g.value_info);
+    (m.quantization_annotations, m.sparse_initializers) = (g.annotations, g.sparse);
+    (m.initializers, m.inputs, m.outputs) = (g.initializers, g.inputs, g.outputs);
+    m.graph_metadata = g.metadata;
+}
+
 /// `graph` (7), `opset_import` (8) and `metadata_props` (14).
 fn model_body(m: &mut OnnxFile, f: &Field<'_>) -> Res<()> {
     match f.number {
         7 => {
             let (b, at) = f.bytes("ModelProto.graph")?;
-            let g = graph(b, at)?;
-            (m.graph_name, m.nodes) = (g.name, g.nodes);
-            (m.graph_doc_string, m.value_info) = (g.doc_string, g.value_info);
-            (m.quantization_annotations, m.sparse_initializers) = (g.annotations, g.sparse);
-            (m.initializers, m.inputs, m.outputs) = (g.initializers, g.inputs, g.outputs);
+            take_graph(m, graph(b, at)?);
         }
         8 => {
             let (b, at) = f.bytes("ModelProto.opset_import")?;
@@ -712,6 +839,9 @@ pub fn parse_model(file: &[u8]) -> Result<OnnxFile, ParseError> {
         graph_doc_string: None,
         functions: Vec::new(),
         training_info: Vec::new(),
+        graph_metadata: Vec::new(),
+        domain: None,
+        configuration: Vec::new(),
         quantization_annotations: Vec::new(),
         sparse_initializers: Vec::new(),
         value_info: Vec::new(),
