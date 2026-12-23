@@ -707,7 +707,7 @@ fn function_attrs(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
-/// `FunctionProto` `value_info` (12), `overload` (13) and `metadata_props` (14).
+/// `FunctionProto` `value_info` (12) and `overload` (13).
 fn function_props(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
     match f.number {
         12 => {
@@ -715,12 +715,17 @@ fn function_props(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
             out.value_info.push(value_info(b, at)?);
         }
         13 => out.overload = Some(string(f, "FunctionProto.overload")?),
-        14 => {
-            let (b, at) = f.bytes("FunctionProto.metadata_props")?;
-            out.metadata
-                .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
-        }
         _ => {}
+    }
+    Ok(())
+}
+
+/// `FunctionProto` `metadata_props` (14).
+fn function_metadata(out: &mut ParsedFunction, f: &Field<'_>) -> Res<()> {
+    if f.number == 14 {
+        let (b, at) = f.bytes("FunctionProto.metadata_props")?;
+        out.metadata
+            .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
     }
     Ok(())
 }
@@ -759,7 +764,8 @@ fn function(body: &[u8], base: usize) -> Res<ParsedFunction> {
         function_names(&mut out, f)?;
         function_body(&mut out, f)?;
         function_attrs(&mut out, f)?;
-        function_props(&mut out, f)
+        function_props(&mut out, f)?;
+        function_metadata(&mut out, f)
     })?;
     Ok(out)
 }
