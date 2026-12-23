@@ -38,5 +38,5 @@ pub use encode::{
 };
 pub use read::{
     OnnxFile, OnnxTensor, ParseError, ParsedAnnotation, ParsedFunction, ParsedOpset, ParsedSparse,
-    ParsedValue, TensorData, dtype_of_onnx, parse_model,
+    ParsedValue, TensorData, TypeKind, dtype_of_onnx, parse_model,
 };
