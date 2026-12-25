@@ -60,7 +60,7 @@
 //! - **Report entries.** `parse_tensors`'s `Report` is not read; a file with a
 //!   non-empty report and a shorter tensor list is still caught by the set
 //!   comparison.
-//! - **Files where `ggus`'s block sizes are wrong.** Measured 2026-12-25 on
+//! - **Files where `ggus`'s block sizes differ from ggml's.** Measured 2026-12-25 on
 //!   `quants/SmolLM2-135M-Instruct-IQ3_XS.gguf` (88,202,080 bytes): `mlmf-gguf`
 //!   reads all 272 tensors with an empty report and the last tensor ends
 //!   exactly at the end of the file, while `ggus` 0.5.1 computes a tensor
@@ -68,7 +68,7 @@
 //!   `ggus`'s `GGmlType::size()` returns 34 bytes per 32-element block for
 //!   `IQ4NL` and 264 per 256 for `IQ4XS`; ggml's `block_iq4_nl` is
 //!   `sizeof(ggml_half) + QK4_NL/2` = 18 bytes and `block_iq4_xs` is 136, so
-//!   the defect is in `ggus`'s table, not in `mlmf-ggml`'s. Such files are
+//!   the difference is in `ggus`'s table, not in `mlmf-ggml`'s. Such files are
 //!   tallied as refused by `ggus` and are not compared. That is a real loss of
 //!   coverage on the IQ4 types (the CI files use none of them).
 //! - **Files `ggus` cannot read otherwise.** It reads GGUF version 3 in native byte

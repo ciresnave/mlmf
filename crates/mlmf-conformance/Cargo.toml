@@ -48,9 +48,9 @@
     # MLMF: mlmf-gguf/mlmf-ggml were built by porting Fuel's parser (see
     # crates/mlmf-gguf/src/metadata.rs, docs/superpowers/plans/2026-08-15-mlmf-ggml.md)
     # and have since DELIBERATELY diverged from it (35 live ggml codes here vs
-    # ~15 in the old fuel-formats parser), so an undetected regression in the
-    # port is a bug in MLMF regardless of Fuel's adoption decision. Since
-    # 2026-12-24 the reference reader is `ggus`, not Fuel's deleted parser.
+    # ~15 in the old fuel-formats parser), so the port is checked against an
+    # independent reader whether or not Fuel adopts it. Since 2026-12-24 that
+    # reader is `ggus`, not Fuel's deleted parser.
     #
     # `optional = true` behind the `fuel-differential` feature (below, default
     # OFF): a bare `cargo build`/`cargo test` at the workspace root -- what CI
