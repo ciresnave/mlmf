@@ -406,19 +406,23 @@ const fn type_kind_of(number: u64) -> Option<TypeKind> {
 /// One `TypeProto` field: an arm, or `denotation` (6).
 fn type_field(out: &mut ParsedValue, t: &Field<'_>) -> Res<()> {
     match type_kind_of(t.number) {
-        Some(TypeKind::Tensor) => {
-            out.type_kind = Some(TypeKind::Tensor);
-            let (b, at) = t.bytes("TypeProto.tensor_type")?;
-            (out.elem_type, out.shape) = tensor_type(b, at)?;
-        }
-        Some(kind) => {
-            out.type_kind = Some(kind);
-            out.type_body = Some(t.span("TypeProto.value")?);
-        }
+        Some(kind) => type_arm(out, kind, t),
         None if t.number == 6 => {
             out.type_denotation = Some(string(t, "TypeProto.denotation")?);
+            Ok(())
         }
-        None => {}
+        None => Ok(()),
+    }
+}
+
+/// A `TypeProto.value` arm: a tensor is read, any other is kept as bytes.
+fn type_arm(out: &mut ParsedValue, kind: TypeKind, t: &Field<'_>) -> Res<()> {
+    out.type_kind = Some(kind);
+    if kind == TypeKind::Tensor {
+        let (b, at) = t.bytes("TypeProto.tensor_type")?;
+        (out.elem_type, out.shape) = tensor_type(b, at)?;
+    } else {
+        out.type_body = Some(t.span("TypeProto.value")?);
     }
     Ok(())
 }

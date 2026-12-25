@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `mlmf-conformance` (test-only, feature `fuel-differential`): `fuel-formats` 0.24.0 to 0.101.1, and the GGUF differential in `tests/fuel_differential.rs` now compares `mlmf-gguf` against the independent `ggus` 0.5.1 reader, because `fuel-formats` no longer has a GGUF parser. 26 of the 30 corpus files agree on metadata keys, tensor set, type code, declared-order shape, byte range and payload; 4 are refused by `ggus` (its `IQ4NL` and `IQ4XS` block sizes disagree with ggml's and its tensor table overruns the file). The safetensors differential is unchanged.
+- `mlmf-conformance` (test-only, feature `fuel-differential`): `fuel-formats` 0.24.0 to 0.101.1, and the GGUF differential in `crates/mlmf-conformance/tests/fuel_differential.rs` now compares `mlmf-gguf` against the independent `ggus` 0.5.1 reader, because `fuel-formats` no longer has a GGUF parser. 26 of the 30 corpus files agree on metadata keys, tensor set, type code, declared-order shape, byte range and payload; 4 are refused by `ggus` (its `IQ4NL` and `IQ4XS` block sizes disagree with ggml's and its tensor table overruns the file). The safetensors differential is unchanged.
 - Lock-only: `smallvec` 1.16.7 and `thiserror` 2.0.24, with the transitive-deps snapshot refreshed.
 
 ### Breaking
