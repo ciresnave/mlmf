@@ -116,6 +116,10 @@ pub struct ParsedValue {
     /// The tensor shape. `None`: no shape in the file. A dimension with
     /// neither `dim_value` nor `dim_param` is `None` inside the vector.
     pub shape: Option<Shape>,
+    /// `TensorShapeProto.Dimension.denotation` (3) per dimension, in the order
+    /// of `shape` and the same length; `None` when `shape` is `None`, and
+    /// `None` inside the vector for a dimension that carries none.
+    pub dim_denotations: Option<Vec<Option<String>>>,
     /// Which `TypeProto` arm the file holds; `None` if it has no type.
     pub type_kind: Option<TypeKind>,
     /// The message of any arm but `tensor_type`, as a range of the input;
@@ -325,8 +329,9 @@ fn pair(body: &[u8], base: usize, what: &'static str, k: u64, v: u64) -> Res<(St
     Ok((key, val))
 }
 
-fn dim(body: &[u8], base: usize) -> Res<Option<Dim>> {
-    let mut out = None;
+/// One `Dimension`: its size or symbol, and `denotation` (3).
+fn dim(body: &[u8], base: usize) -> Res<(Option<Dim>, Option<String>)> {
+    let (mut out, mut denotation) = (None, None);
     for f in Fields::new(body, base) {
         let f = f?;
         match f.number {
@@ -337,39 +342,52 @@ fn dim(body: &[u8], base: usize) -> Res<Option<Dim>> {
                     "TensorShapeProto.Dimension.dim_param",
                 )?))
             }
+            3 => denotation = Some(string(&f, "TensorShapeProto.Dimension.denotation")?),
             _ => {}
         }
     }
-    Ok(out)
+    Ok((out, denotation))
 }
 
-fn shape(body: &[u8], base: usize) -> Res<Shape> {
-    let mut dims = Vec::new();
+/// A `TensorShapeProto`: the dimensions and each one's denotation.
+fn shape(body: &[u8], base: usize) -> Res<(Shape, Vec<Option<String>>)> {
+    let (mut dims, mut denotations) = (Vec::new(), Vec::new());
     for f in Fields::new(body, base) {
         let f = f?;
         if f.number == 1 {
             let (b, at) = f.bytes("TensorShapeProto.dim")?;
-            dims.push(dim(b, at)?);
+            let (d, n) = dim(b, at)?;
+            dims.push(d);
+            denotations.push(n);
         }
     }
-    Ok(dims)
+    Ok((dims, denotations))
+}
+
+/// What a `TypeProto.Tensor` holds.
+#[derive(Default)]
+struct TensorTy {
+    elem: Option<i32>,
+    shape: Option<Shape>,
+    denotations: Option<Vec<Option<String>>>,
 }
 
 /// `TypeProto.tensor_type` (1) holding `elem_type` (1) and `shape` (2).
-fn tensor_type(body: &[u8], base: usize) -> Res<(Option<i32>, Option<Shape>)> {
-    let (mut elem, mut shp) = (None, None);
+fn tensor_type(body: &[u8], base: usize) -> Res<TensorTy> {
+    let mut out = TensorTy::default();
     for f in Fields::new(body, base) {
         let f = f?;
         match f.number {
-            1 => elem = Some(narrow(f.int("TypeProto.Tensor.elem_type")?)),
+            1 => out.elem = Some(narrow(f.int("TypeProto.Tensor.elem_type")?)),
             2 => {
                 let (b, at) = f.bytes("TypeProto.Tensor.shape")?;
-                shp = Some(shape(b, at)?);
+                let (dims, denotations) = shape(b, at)?;
+                (out.shape, out.denotations) = (Some(dims), Some(denotations));
             }
             _ => {}
         }
     }
-    Ok((elem, shp))
+    Ok(out)
 }
 
 /// A code outside `i32` can match no `DType`; keep it distinguishable.
@@ -420,7 +438,8 @@ fn type_arm(out: &mut ParsedValue, kind: TypeKind, t: &Field<'_>) -> Res<()> {
     out.type_kind = Some(kind);
     if kind == TypeKind::Tensor {
         let (b, at) = t.bytes("TypeProto.tensor_type")?;
-        (out.elem_type, out.shape) = tensor_type(b, at)?;
+        let t = tensor_type(b, at)?;
+        (out.elem_type, out.shape, out.dim_denotations) = (t.elem, t.shape, t.denotations);
     } else {
         out.type_body = Some(t.span("TypeProto.value")?);
     }
@@ -449,6 +468,7 @@ fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
         shape: None,
         type_kind: None,
         type_body: None,
+        dim_denotations: None,
         type_denotation: None,
         doc_string: None,
         metadata: Vec::new(),

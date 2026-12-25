@@ -544,3 +544,45 @@ fn sabotage_a_type_denotation_that_is_not_utf8_is_an_error() {
     file[11] = 0xff;
     assert!(parse_model(&file).is_err());
 }
+
+fn tensor_with_dims(dims: &[Vec<u8>]) -> Vec<u8> {
+    let shape = dims.iter().map(|d| ld(1, d)).collect::<Vec<_>>().concat();
+    ld(1, &[varint_field(1, 1), ld(2, &shape)].concat())
+}
+
+#[test]
+fn a_dimension_denotation_is_kept_beside_its_dimension() {
+    let sized = [varint_field(1, 2), ld(3, b"BATCH")].concat();
+    let named = ld(2, b"n");
+    let file = input_with_type(&tensor_with_dims(&[sized, named, Vec::new()]));
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(
+        v.shape,
+        Some(vec![
+            Some(Dim::Value(2)),
+            Some(Dim::Param("n".into())),
+            None
+        ])
+    );
+    assert_eq!(
+        v.dim_denotations,
+        Some(vec![Some("BATCH".to_string()), None, None])
+    );
+    let no_shape = input_with_type(&ld(1, &varint_field(1, 1)));
+    assert_eq!(
+        parse_model(&no_shape).unwrap().inputs[0].dim_denotations,
+        None
+    );
+}
+
+#[test]
+fn sabotage_a_dimension_denotation_that_is_not_utf8_is_an_error() {
+    let mut file = input_with_type(&tensor_with_dims(&[ld(3, b"QQ")]));
+    let anchor = [0x1a, 2, b'Q', b'Q'];
+    let at: Vec<usize> = (0..file.len() - 3)
+        .filter(|&i| file[i..i + 4] == anchor)
+        .collect();
+    assert_eq!(at.len(), 1, "anchor: dimension denotation");
+    file[at[0] + 2] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
