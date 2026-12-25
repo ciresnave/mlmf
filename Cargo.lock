@@ -550,35 +550,35 @@ dependencies = [
 
 [[package]]
 name = "mlmf-awq"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-bnb"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-conformance"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "fuel-formats",
  "ggus",
  "mlmf-bnb",
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "mlmf-ggml",
  "mlmf-gguf",
  "mlmf-hf-config",
  "mlmf-hf-layout",
  "mlmf-lora",
  "mlmf-meta",
- "mlmf-safetensors 0.14.0",
+ "mlmf-safetensors 0.15.0",
  "mlmf-source-file",
  "mlmf-test-support",
  "safetensors",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "mlmf-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytemuck",
  "mlmf-test-support",
@@ -609,113 +609,113 @@ dependencies = [
 
 [[package]]
 name = "mlmf-exl2"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-ggml"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-gguf"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "mlmf-ggml",
  "mlmf-test-support",
 ]
 
 [[package]]
 name = "mlmf-gguf-arch"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-gptq"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-hf-config"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-hf-layout"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-hf-tokenizer"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-lora"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-meta"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-mlx"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-onnx"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-oracle"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "mlmf-tensor-names",
 ]
 
 [[package]]
 name = "mlmf-pickle"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "mlmf-test-support",
 ]
 
 [[package]]
 name = "mlmf-pt2"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "mlmf-pickle",
  "serde_json",
 ]
@@ -732,26 +732,26 @@ dependencies = [
 
 [[package]]
 name = "mlmf-safetensors"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "mlmf-test-support",
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-source-file"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "memmap2",
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
 ]
 
 [[package]]
 name = "mlmf-source-hub"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
- "mlmf-core 0.14.0",
+ "mlmf-core 0.15.0",
  "serde_json",
  "sha1",
  "sha2",
@@ -760,18 +760,18 @@ dependencies = [
 
 [[package]]
 name = "mlmf-stablehlo"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "mlmf-tensor-names"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mlmf-test-support"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "nix"
