@@ -10,8 +10,8 @@
 
 use mlmf_core::DType;
 use mlmf_onnx::{
-    Dim, OnnxFile, OnnxModel, OpsetImport, ParseError, ParsedValue, TensorData, dtype_of_onnx,
-    encode_model, onnx_data_type, parse_model,
+    Dim, OnnxFile, OnnxModel, OpsetImport, ParseError, ParsedValue, TensorData, TypeKind,
+    dtype_of_onnx, encode_model, onnx_data_type, parse_model,
 };
 
 const GOLDEN: &[u8] = include_bytes!("golden.onnx");
@@ -483,5 +483,64 @@ fn sabotage_a_tensor_doc_string_that_is_not_utf8_is_an_error() {
         "anchor: doc_string"
     );
     file[6] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
+
+fn input_with_type(type_body: &[u8]) -> Vec<u8> {
+    ld(7, &ld(11, &[ld(1, b"x"), ld(2, type_body)].concat()))
+}
+
+#[test]
+fn a_non_tensor_type_is_named_and_kept_as_bytes() {
+    let cases = [
+        (4u8, TypeKind::Sequence),
+        (5, TypeKind::Map),
+        (7, TypeKind::Opaque),
+        (8, TypeKind::SparseTensor),
+        (9, TypeKind::Optional),
+    ];
+    for (field, kind) in cases {
+        let file = input_with_type(&ld(field, b"armbody"));
+        let v = &parse_model(&file).unwrap().inputs[0];
+        assert_eq!(v.type_kind, Some(kind), "field {field}");
+        assert_eq!(&file[v.type_body.clone().unwrap()], b"armbody");
+        assert_eq!(
+            (v.elem_type, v.shape.clone()),
+            (None, None),
+            "never read as a tensor"
+        );
+    }
+}
+
+#[test]
+fn a_tensor_type_is_a_tensor_with_no_body_and_a_denotation_is_kept() {
+    let tensor = ld(1, &varint_field(1, 1));
+    let file = input_with_type(&[tensor, ld(6, b"IMAGE")].concat());
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(
+        (v.type_kind, v.elem_type),
+        (Some(TypeKind::Tensor), Some(1))
+    );
+    assert_eq!(v.type_body, None);
+    assert_eq!(v.type_denotation.as_deref(), Some("IMAGE"));
+    let none = parse_model(&ld(7, &ld(11, &ld(1, b"x")))).unwrap();
+    assert_eq!(none.inputs[0].type_kind, None);
+}
+
+#[test]
+fn sabotage_a_type_denotation_that_is_not_utf8_is_an_error() {
+    let mut file = input_with_type(&ld(6, b"ab"));
+    // graph 0x3a, len, input 0x5a, len, name field (3 bytes), type tag 0x12, len, denotation 0x32, 2, text.
+    assert_eq!(
+        (file[0], file[2], file[4]),
+        (0x3a, 0x5a, 0x0a),
+        "anchor: input"
+    );
+    assert_eq!(
+        (file[7], file[9], file[10]),
+        (0x12, 0x32, 2),
+        "anchor: denotation"
+    );
+    file[11] = 0xff;
     assert!(parse_model(&file).is_err());
 }

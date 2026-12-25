@@ -87,6 +87,23 @@ pub struct OnnxTensor {
     pub metadata: Vec<(String, String)>,
 }
 
+/// Which `TypeProto.value` arm a file's type holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeKind {
+    /// `tensor_type` (1).
+    Tensor,
+    /// `sequence_type` (4).
+    Sequence,
+    /// `map_type` (5).
+    Map,
+    /// `optional_type` (9).
+    Optional,
+    /// `sparse_tensor_type` (8).
+    SparseTensor,
+    /// `opaque_type` (7).
+    Opaque,
+}
+
 /// A graph input, output or value-info entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedValue {
@@ -99,6 +116,13 @@ pub struct ParsedValue {
     /// The tensor shape. `None`: no shape in the file. A dimension with
     /// neither `dim_value` nor `dim_param` is `None` inside the vector.
     pub shape: Option<Shape>,
+    /// Which `TypeProto` arm the file holds; `None` if it has no type.
+    pub type_kind: Option<TypeKind>,
+    /// The message of any arm but `tensor_type`, as a range of the input;
+    /// never interpreted. `None` for a tensor or when there is no type.
+    pub type_body: Option<Range<usize>>,
+    /// `TypeProto.denotation`; `None` if the file has none.
+    pub type_denotation: Option<String>,
     /// `doc_string`; `None` if the file has none.
     pub doc_string: Option<String>,
     /// `metadata_props`, in file order.
@@ -363,13 +387,44 @@ fn walk(body: &[u8], base: usize, mut each: impl FnMut(&Field<'_>) -> Res<()>) -
 
 /// `TypeProto`: its `tensor_type` (1) fills `out`'s element type and shape.
 fn type_proto(body: &[u8], base: usize, out: &mut ParsedValue) -> Res<()> {
-    walk(body, base, |t| {
-        if t.number == 1 {
-            let (b, at) = t.bytes("TypeProto.tensor_type")?;
-            (out.elem_type, out.shape) = tensor_type(b, at)?;
+    walk(body, base, |t| type_field(out, t))
+}
+
+/// The `TypeProto.value` arm a field number names.
+const fn type_kind_of(number: u64) -> Option<TypeKind> {
+    match number {
+        1 => Some(TypeKind::Tensor),
+        4 => Some(TypeKind::Sequence),
+        5 => Some(TypeKind::Map),
+        7 => Some(TypeKind::Opaque),
+        8 => Some(TypeKind::SparseTensor),
+        9 => Some(TypeKind::Optional),
+        _ => None,
+    }
+}
+
+/// One `TypeProto` field: an arm, or `denotation` (6).
+fn type_field(out: &mut ParsedValue, t: &Field<'_>) -> Res<()> {
+    match type_kind_of(t.number) {
+        Some(kind) => type_arm(out, kind, t),
+        None if t.number == 6 => {
+            out.type_denotation = Some(string(t, "TypeProto.denotation")?);
+            Ok(())
         }
-        Ok(())
-    })
+        None => Ok(()),
+    }
+}
+
+/// A `TypeProto.value` arm: a tensor is read, any other is kept as bytes.
+fn type_arm(out: &mut ParsedValue, kind: TypeKind, t: &Field<'_>) -> Res<()> {
+    out.type_kind = Some(kind);
+    if kind == TypeKind::Tensor {
+        let (b, at) = t.bytes("TypeProto.tensor_type")?;
+        (out.elem_type, out.shape) = tensor_type(b, at)?;
+    } else {
+        out.type_body = Some(t.span("TypeProto.value")?);
+    }
+    Ok(())
 }
 
 /// `ValueInfoProto` `doc_string` (3) and `metadata_props` (4).
@@ -392,6 +447,9 @@ fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
         elem_type: None,
         dtype: None,
         shape: None,
+        type_kind: None,
+        type_body: None,
+        type_denotation: None,
         doc_string: None,
         metadata: Vec::new(),
     };

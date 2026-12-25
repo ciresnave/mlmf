@@ -1,8 +1,8 @@
 bytemuck v1.25.2
 proc-macro2 v1.0.107
 quote v1.0.47
-smallvec v1.16.6
+smallvec v1.16.7
 syn v3.0.9
-thiserror v2.0.21
-thiserror-impl v2.0.21
+thiserror v2.0.24
+thiserror-impl v2.0.24
 unicode-ident v1.0.27
