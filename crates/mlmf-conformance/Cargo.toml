@@ -48,8 +48,9 @@
     # MLMF: mlmf-gguf/mlmf-ggml were built by porting Fuel's parser (see
     # crates/mlmf-gguf/src/metadata.rs, docs/superpowers/plans/2026-08-15-mlmf-ggml.md)
     # and have since DELIBERATELY diverged from it (35 live ggml codes here vs
-    # ~15 in fuel-formats), so an undetected regression in the port is a bug in
-    # MLMF regardless of Fuel's adoption decision.
+    # ~15 in the old fuel-formats parser), so an undetected regression in the
+    # port is a bug in MLMF regardless of Fuel's adoption decision. Since
+    # 2026-12-24 the reference reader is `ggus`, not Fuel's deleted parser.
     #
     # `optional = true` behind the `fuel-differential` feature (below, default
     # OFF): a bare `cargo build`/`cargo test` at the workspace root -- what CI
@@ -58,21 +59,19 @@
     # ≤50-transitive-node ceiling vs the root package's 159) is about a
     # PRODUCTION dependency; an optional, feature-gated, single-test dev edge
     # in a crate that is `publish = false` and never ships carries none of
-    # that cost and creates no cycle. A crates.io version pinned to the 0.24
-    # line, so the differential's target does not move out from under it
-    # silently -- re-pin deliberately when Fuel's GGUF/GGML parser changes.
+    # that cost and creates no cycle.
     #
-    # ⚠️ Pinned to the 0.24 line ON PURPOSE, not left behind. fuel-formats
-    # 0.25 deleted its own GGUF parser (its gguf.rs now says the one reader is
-    # `fuel_loaders::quantized::gguf_file::Content::open`, over mlmf-gguf), so
-    # against 0.25 this test would compare mlmf-gguf with itself, and agreement
-    # from a shared implementation is indistinguishable from agreement between
-    # independent ones. 0.24.0 is the newest release that still has the
-    # independent parser AND takes zip 9 (the zip 8.6.0 advisory, S-61).
-    fuel-formats     = { version = "0.24.0", optional = true }
+    # `fuel-formats` is here for tests/fuel_differential_safetensors.rs only
+    # (its safetensors module re-exports the upstream `safetensors` parser);
+    # it is on the latest version (CireSnave 2026-12-24: "latest always").
+    # It no longer carries a GGUF reader: 0.25 deleted it (S-61), so the GGUF
+    # differential in tests/fuel_differential.rs compares against `ggus`
+    # instead, an independent crates.io reader.
+    fuel-formats     = { version = "0.101.1", optional = true }
+    ggus             = { version = "0.5.1", optional = true }
     mlmf-bnb         = { path = "../mlmf-bnb", version = "0.14.0" }
     mlmf-core        = { path = "../mlmf-core", version = "0.14.0" }
-    # For tests/fuel_differential.rs: round-tripping fuel's raw ggml type
+    # For tests/fuel_differential.rs: round-tripping the other reader's raw ggml type
     # code through mlmf's own geometry table (GgmlType::from_code/nbytes),
     # which is not re-exported through mlmf-gguf.
     mlmf-ggml        = { path = "../mlmf-ggml", version = "0.14.0" }
@@ -118,7 +117,7 @@
     # Gates tests/fuel_differential.rs. OFF by default so the fuel-formats
     # edge above is never resolved by a bare `cargo build`/`cargo test` --
     # see the comment on that dependency for why that matters.
-    fuel-differential = ["dep:fuel-formats"]
+    fuel-differential = ["dep:fuel-formats", "dep:ggus"]
 
 [dev-dependencies]
     mlmf-test-support = { path = "../mlmf-test-support" }

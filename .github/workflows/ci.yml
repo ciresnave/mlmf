@@ -291,15 +291,11 @@ jobs:
         run: cargo test -p mlmf-conformance --features fuel-differential --test fuel_differential_safetensors
 
       # AD-1-for-GGUF's agreement guard, actually running in CI. The 28-file
-      # local corpus (1.13 GiB) stays local-only: its own divergence
-      # (IQ4_NL/IQ3_S/IQ4_XS) is structurally guaranteed by fuel's own
-      # `GgmlDType` enum lacking those variants at compile time
-      # (`fuel-ir/src/quantized.rs:14`), so it cannot silently start or stop
-      # -- guarding it here would spend ~255 MiB/run protecting something
-      # that cannot quietly break. What CAN quietly break is the AGREEMENT on
-      # the 15 codes both `mlmf-gguf` and `fuel-formats` claim to know: two
-      # independently-maintained codebases that have already diverged once
-      # (this crate's 35-code table vs fuel's 15). `CI_REQUIRED_FILES` in
+      # local corpus (1.13 GiB) stays local-only: guarding it here would
+      # spend ~255 MiB/run. The reference reader is `ggus` (S-61, 2026-12-24;
+      # `fuel-formats` no longer has a GGUF reader). What CAN quietly break
+      # is the AGREEMENT on the codes both `mlmf-gguf` and `ggus` read: two
+      # independently-maintained codebases. `CI_REQUIRED_FILES` in
       # `fuel_differential.rs` names the two small files fetched here and is
       # the crux of the whole design -- see that file's own "Running in CI"
       # doc section for the full reasoning, licence note, and the

@@ -25,6 +25,9 @@
 # behind `fuel-differential` (default off). See its manifest comment --
 # NOT the migration edge, never resolved by a bare cargo build/test.
 fuel-formats
+# ggus: the independent GGUF reader tests/fuel_differential.rs compares against
+# (S-61), optional, behind the same feature.
+ggus
 mlmf-bnb
 mlmf-core
 mlmf-ggml

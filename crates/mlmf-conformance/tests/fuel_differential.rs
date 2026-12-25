@@ -1,134 +1,108 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AD-1: the differential fuel actually needs, not MLMF against itself.
+//! AD-1: a differential against a GGUF reader MLMF did not write.
 //!
 //! Spec §9 §7 AD-1: *"Before Fuel switches its dependency, a differential
 //! harness parses a real corpus with both the origin implementation and the
 //! ported one and asserts byte-identical tensor descriptors and byte-identical
 //! tensor bytes."* `tests/cross_backend.rs` compares `mlmf-gguf` against
-//! `mlmf-safetensors` — two MLMF backends agreeing with each other proves
-//! nothing about agreement with the crate `mlmf-gguf`/`mlmf-ggml` were
-//! **ported from**. This file is the missing half.
+//! `mlmf-safetensors`; two MLMF backends agreeing with each other proves
+//! nothing about agreement with a reader written by someone else. This file is
+//! the missing half.
 //!
-//! **Never run by a bare `cargo build`/`cargo test`.** The `fuel-formats`
-//! dependency is `optional = true` behind the `fuel-differential` feature
-//! (off by default) — see the manifest comment on that dependency for why.
-//! Run explicitly:
+//! # The reference reader is `ggus`, not Fuel (S-61, 2026-12-24)
+//!
+//! This file used to compare against `fuel-formats` 0.24.0, the parser
+//! `mlmf-gguf` was ported from. `fuel-formats` 0.25 deleted that parser (its
+//! `gguf.rs` now says the one reader is `fuel_loaders::quantized::gguf_file::Content::open`,
+//! over `mlmf-gguf`), so against any newer `fuel-formats` this test would
+//! compare `mlmf-gguf` with itself, and agreement from a shared implementation
+//! is indistinguishable from agreement between independent ones. CireSnave,
+//! 2026-12-24 (relayed by pm-assist): *"latest always"*. So the dependency
+//! moved and the test moved with it: the reference is now the `ggus` crate
+//! (crates.io, MIT, no code shared with this workspace), and `fuel-formats`
+//! stays only for `tests/fuel_differential_safetensors.rs`, whose reference is
+//! upstream `safetensors`, which `fuel-formats` re-exports.
+//!
+//! **Never run by a bare `cargo build`/`cargo test`.** `ggus` and
+//! `fuel-formats` are `optional = true` behind the `fuel-differential` feature
+//! (off by default). Run explicitly:
 //!
 //! ```text
 //! cargo test -p mlmf-conformance --features fuel-differential
 //! ```
 //!
-//! # What this file found, on first run against the 28-file corpus
+//! # What the comparison asserts
 //!
-//! Two divergences, both real and both explained by a deliberate design
-//! choice on one side or the other — **not bugs, but exactly the kind of
-//! fact AD-1 exists to surface before anyone assumes byte-identity**:
+//! Per file both readers accept: the same metadata KEY set, the same tensor
+//! set, and per tensor the same ggml type code, the same dimensions in declared
+//! order, and the same absolute byte range, where `ggus`'s range is its own
+//! offset plus ITS OWN `nbytes` geometry (an independent block-size table, not
+//! `mlmf-ggml`'s). Then `mlmf-gguf`'s `tensor_bytes` is compared with the file
+//! sliced by `ggus`'s range.
 //!
-//! 1. **Shape dimension order.** `fuel_formats::gguf::TensorInfo` reverses
-//!    the file's declared dimension order (`dimensions.reverse()` in
-//!    `fuel-formats/src/gguf.rs`); `mlmf_core::Shape` never reorders
-//!    (`crates/mlmf-core/src/shape.rs`: *"Core never reorders... GGUF
-//!    reversal is an explicit call in mlmf-ggml, never implicit"* — and
-//!    `mlmf-gguf` makes no such call). So for every tensor of rank ≥ 2 the
-//!    two descriptors' `shape` fields are literally unequal, and are only
-//!    the same fact under an explicit reversal. **AD-1's "byte-identical
-//!    tensor descriptors" does not hold on `shape` without a caller-applied
-//!    transform.** [`shapes_agree_once_the_known_reversal_is_undone`] pins
-//!    this as an asserted, documented equivalence rather than a silent
-//!    normalization inside the comparison helpers.
-//! 2. **ggml type-code coverage.** `fuel_ir::GgmlDType::from_u32` knows 15
-//!    codes; `mlmf-ggml` knows 35 live + 8 retired. On any file using a code
-//!    fuel does not know (IQ4_NL/IQ3_S/IQ4_XS in this corpus),
-//!    `fuel_formats::gguf::Content::read` fails **the whole file** — Rust's
-//!    `?` on `GgmlDType::from_u32` inside the tensor-info loop aborts before
-//!    `Content` is ever built, so even the metadata that parsed fine is
-//!    discarded. `mlmf-gguf` never fails the whole file for this reason: it
-//!    omits the unresolved tensor from the directory and reports it,
-//!    keeping every other tensor and all metadata. **This is a real
-//!    behavioural difference an adopting caller must design for** — where
-//!    fuel today returns "file unreadable", MLMF returns "file mostly
-//!    readable, here is what wasn't." Asserted in `assess_file`'s
-//!    `(Ok(_), Err(fuel_err))` arm, exercised by
-//!    [`descriptors_agree_over_the_corpus`].
+//! What the 2026-12-24 port changed, compared with the `fuel-formats` version:
 //!
-//! # What this file does NOT check, stated so a green run is not read as more
+//! - **Shape order.** `ggus` does not reverse dimensions, so the two sides
+//!   agree on declared order directly. (`fuel-formats` reversed them, which was
+//!   the first finding of the old version; that finding belonged to Fuel's
+//!   parser and went with it.)
+//! - **ggml code coverage.** `ggus` knows codes 0..=33 (including the IQ
+//!   family), so the corpus files that `fuel-formats` refused (IQ4_NL, IQ3_S,
+//!   IQ4_XS) are now compared instead of being counted as a known divergence.
+//! - **Byte geometry** is now independent on both sides, where the old version
+//!   recomputed Fuel's end offset from `mlmf-ggml`'s own table.
 //!
-//! - **Metadata VALUES.** This file compares metadata KEY SETS only.
-//!   `fuel_formats::gguf::Value` and `mlmf_core::MetaValue` are two
-//!   independently-designed thirteen(ish)-variant enums with no shared type
-//!   to compare through; a full cross-mapping is future work, not done here.
-//! - **Report entries.** `parse_tensors`'s `Report` (unresolved tensors,
-//!   overlaps, duplicates) is not inspected beyond what already surfaces
-//!   through the tensor-set comparison below — a corpus file that produces a
-//!   non-empty report and a shorter tensor list would still be caught by the
-//!   set-membership assertions, but the report's own text is not read.
-//! - **Tensor BYTES.** AD-1 asks for byte-identical tensor bytes too; this
-//!   file compares byte **ranges** (offset + length), which is what both
-//!   sides' descriptors carry. Since ROADMAP S-39 it also compares payload,
-//!   but WEAKLY: `fuel-formats` 0.24 has no GGUF payload reader (its
-//!   `TensorInfo` is offsets only), so the fuel side of the byte comparison
-//!   is the file buffer sliced by fuel's own range, against mlmf's
-//!   `tensor_bytes`. That checks mlmf's bounds handling and borrowing
-//!   against fuel's range; it is not two independent readers producing the
-//!   same bytes, as the safetensors half is.
-//! - **`mlmf-safetensors`.** fuel-formats' safetensors parser is not touched
-//!   here. AD-1 as specced is per-format; this file is the GGUF/GGML half.
-//! - **`mlmf-hf-layout`, pickle, imatrix.** No MLMF crate exists for the
-//!   latter two (see the capability report this PR follows from); nothing to
-//!   differential.
+//! # What this file does NOT check
+//!
+//! - **Metadata VALUES.** Key sets only; `ggus` exposes raw value bytes and a
+//!   type tag, and MLMF has its own value enum, with no shared type to
+//!   compare through.
+//! - **Report entries.** `parse_tensors`'s `Report` is not read; a file with a
+//!   non-empty report and a shorter tensor list is still caught by the set
+//!   comparison.
+//! - **Files where `ggus`'s block sizes are wrong.** Measured 2026-12-25 on
+//!   `quants/SmolLM2-135M-Instruct-IQ3_XS.gguf` (88,202,080 bytes): `mlmf-gguf`
+//!   reads all 272 tensors with an empty report and the last tensor ends
+//!   exactly at the end of the file, while `ggus` 0.5.1 computes a tensor
+//!   table that runs 101,376 bytes past the end and panics in `GGuf::new`.
+//!   `ggus`'s `GGmlType::size()` returns 34 bytes per 32-element block for
+//!   `IQ4NL` and 264 per 256 for `IQ4XS`; ggml's `block_iq4_nl` is
+//!   `sizeof(ggml_half) + QK4_NL/2` = 18 bytes and `block_iq4_xs` is 136, so
+//!   the defect is in `ggus`'s table, not in `mlmf-ggml`'s. Such files are
+//!   tallied as refused by `ggus` and are not compared. That is a real loss of
+//!   coverage on the IQ4 types (the CI files use none of them).
+//! - **Files `ggus` cannot read otherwise.** It reads GGUF version 3 in native byte
+//!   order only, and indexes the code byte as a Rust enum without validating
+//!   it, so a file with an undefined ggml code is outside what it can be
+//!   trusted on. Such a file is tallied as `other refused` (version) and is not
+//!   evidence either way. `mlmf-gguf` reads v2 and v3.
+//! - **`mlmf-safetensors`.** See `fuel_differential_safetensors.rs`.
 //!
 //! # Running in CI, and why these two files rather than the 28-file corpus
 //!
-//! The 28-file corpus is 1.13 GiB and its own divergence (IQ4_NL/IQ3_S/IQ4_XS)
-//! is **structurally guaranteed to stay stable**: `fuel_ir::GgmlDType`'s
-//! variant list is a compile-time fact (`fuel-ir/src/quantized.rs:14`'s own
-//! doc: *"NOT the IQ*/TQ*/MXFP4/NVFP4 families"*), so that divergence cannot
-//! silently start or stop — it changes only if fuel deliberately adds
-//! variants, a visible change on their side. **Guarding it in CI would cost
-//! ~255 MiB/run to protect something that cannot quietly break.**
-//!
-//! **The AGREEMENT on the 15 shared codes is the real regression risk**:
-//! `mlmf-gguf` and `fuel-formats` are two independently-maintained codebases
-//! that have already demonstrably diverged once (this crate's 35-live-code
-//! table vs fuel's 15), so nothing guarantees their offset/shape/dtype
-//! arithmetic stays aligned on the codes they DO both claim to know. CI fetches
+//! The 28-file corpus is 1.13 GiB. CI fetches
 //! `tinyllamas/stories15M-q4_0.gguf` + `stories15M-q8_0.gguf` (~43.6 MiB
-//! total, pinned by revision SHA) specifically because both exercise that
-//! agreement path meaningfully: 57 real tensors each, real names
-//! (`token_embd.weight`, `blk.N.attn_*`, …), byte ranges spanning the whole
-//! ~18–26 MB file — not one trivial tensor — and every ggml code in both
-//! files (`Q4_0`, `Q8_0`, `F32`) is inside fuel's known set.
+//! total, pinned by revision SHA): 57 real tensors each, real names
+//! (`token_embd.weight`, `blk.N.attn_*`, ...), byte ranges spanning the whole
+//! ~18-26 MB file, and codes (`Q4_0`, `Q8_0`, `F32`) both readers know.
 //!
 //! ⚠️ **Licence: `ggml-org/models-moved` has no `license:` tag, no `LICENSE`
 //! file, and no `general.license` in the GGUF metadata itself.** Its own
 //! README says *"Various models to be used in llama.cpp CI workflow. Do not
-//! use it in production"* — a fitness disclaimer, not a redistribution grant.
+//! use it in production"*, a fitness disclaimer, not a redistribution grant.
 //! Same shape as the two unlicensed safetensors fixtures in `#86`, and the
-//! same ruling applies: **fetched at CI time, never vendored.** Downloading a
-//! public artifact the way any user would redistributes nothing; committing
-//! it into this repository would. Record kept here rather than assumed away.
+//! same ruling applies: **fetched at CI time, never vendored.**
 //!
 //! ⚠️ **This source has already been renamed once** (`ggml-org/models` →
-//! `ggml-org/models-moved`) — the revision-SHA pin protects CONTENT, not the
+//! `ggml-org/models-moved`); the revision-SHA pin protects CONTENT, not the
 //! repo's continued existence at that name. **If the download step ever
-//! 404s, that is a fetch failure, not a differential failure, and the fix is
-//! to re-point the URL at the new location and record it here — not to
-//! delete the step.** A fetch-step failure and a comparison-logic failure
-//! must stay distinguishable in the CI log; see `.github/workflows/ci.yml`'s
-//! comment on the download step for how that's kept apparent.
+//! 404s, that is a fetch failure, not a differential failure.** See
+//! `.github/workflows/ci.yml`'s comment on the download step.
 //!
-//! **A cheaper, licence-free alternative worth naming for later**: a
-//! self-authored synthetic GGUF fixture of a few KB would exercise the same
-//! offset/shape/dtype arithmetic with no upstream dependency at all. Not done
-//! here, and its weakness is real, not hypothetical: a fixture this crate
-//! writes encodes THIS crate's own reading of the format, so both sides could
-//! agree with it and still diverge on a real file written by someone else's
-//! encoder. That is why a real downloaded file remains the stronger choice
-//! today.
-
+//! **A licence-free alternative worth naming:** a self-authored synthetic GGUF
+//! fixture of a few KB would need no upstream. Its weakness is real: a fixture
+//! this crate writes encodes THIS crate's own reading of the format.
 #![cfg(feature = "fuel-differential")]
-
-use std::io::Cursor;
 
 use mlmf_core::{MetadataSource, TensorContainer};
 use mlmf_ggml::GgmlType;
@@ -186,9 +160,8 @@ fn is_local_only(file: &str) -> bool {
 }
 
 /// One tensor's facts, on a common footing: an absolute, rebased byte range
-/// (CD-4 on MLMF's side; `tensor_data_offset + offset` on fuel's) and dims
-/// in **declared** order — fuel's are un-reversed here, once, at the seam
-/// between the two APIs, rather than inside every downstream comparison.
+/// (CD-4 on MLMF's side; ggus's data start plus its offset on the other) and
+/// dims in **declared** order, which neither reader reorders.
 struct Facts {
     name: String,
     code: u32,
@@ -206,7 +179,7 @@ fn mlmf_facts(bytes: &[u8], origin: &str) -> Result<Vec<Facts>, String> {
         .iter()
         .map(|d| {
             // The raw code round-trips through mlmf_ggml::GgmlType so this
-            // struct carries the same numeric space fuel does — see
+            // struct carries the same numeric space ggus does — see
             // GgmlType's `code()` accessor, mirrored from `Encoding`.
             let code = match d.encoding {
                 mlmf_core::Encoding::Blocked(spec) => spec.code,
@@ -233,41 +206,34 @@ fn mlmf_facts(bytes: &[u8], origin: &str) -> Result<Vec<Facts>, String> {
         .collect())
 }
 
-fn fuel_facts(bytes: &[u8]) -> Result<Vec<Facts>, String> {
-    let mut cursor = Cursor::new(bytes);
-    let content = fuel_formats::gguf::Content::read(&mut cursor).map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(content.tensor_infos.len());
-    for (name, info) in &content.tensor_infos {
-        // Undo fuel's `dimensions.reverse()` (fuel-formats/src/gguf.rs) to
-        // get back to file-declared order, matching mlmf's never-reorders
-        // convention. This is THE finding documented at the top of this
-        // file, made explicit rather than silent -- and it is not cosmetic:
-        // `GgmlType::nbytes` below requires declared order because ggml's
-        // whole-row rule looks at the FIRST declared dimension specifically.
-        let mut dims_declared: Vec<usize> = info.shape.dims().to_vec();
-        dims_declared.reverse();
-        let ne: Vec<u64> = dims_declared.iter().map(|&d| d as u64).collect();
-
-        let code = info.ggml_dtype.to_u32();
-        // fuel-formats has no public nbytes helper reachable from here
-        // without pulling in fuel-ir's kernel-facing traits, so this
-        // recomputes it from mlmf-ggml's geometry table for the shared
-        // 15-code subset -- which is itself part of what this differential
-        // checks: do the two tables agree on block geometry for the codes
-        // both know.
-        let ty = GgmlType::from_code(code).unwrap_or_else(|| {
-            panic!("{name}: mlmf-ggml has no entry for code {code}, which fuel just produced")
-        });
-        let nbytes = ty.nbytes(&ne, name).map_err(|e| {
-            format!("{name}: mlmf-ggml's own geometry table refuses this tensor's shape: {e}")
+fn ggus_facts(bytes: &[u8]) -> Result<Vec<Facts>, String> {
+    // ggus slices the data region by its own computed end (`file.rs` in
+    // 0.5.1) and panics when a file declares tensors past its own end, so a
+    // panic is caught and reported as a refusal that names the cause.
+    let parsed = std::panic::catch_unwind(|| ggus::GGuf::new(bytes).map_err(|e| e.to_string()))
+        .map_err(|_| {
+            "ggus panicked while parsing (its own tensor table runs past the end of the file)"
+                .to_string()
         })?;
-
+    let gguf = parsed?;
+    // `gguf.data` is a sub-slice of `bytes` (ggus's own reading of where the
+    // tensor data begins, after its own alignment arithmetic); recover the
+    // absolute offset from the two pointers rather than from mlmf's table.
+    let data_start = (gguf.data.as_ptr() as usize)
+        .checked_sub(bytes.as_ptr() as usize)
+        .filter(|&d| d <= bytes.len())
+        .ok_or_else(|| "ggus data slice does not lie inside the file".to_string())?
+        as u64;
+    let mut out = Vec::with_capacity(gguf.tensors.len());
+    for (name, meta) in &gguf.tensors {
+        let info = meta.to_info();
+        let start = data_start + info.offset() as u64;
         out.push(Facts {
-            name: name.clone(),
-            code,
-            dims_declared,
-            byte_start: content.tensor_data_offset + info.offset,
-            byte_end: content.tensor_data_offset + info.offset + nbytes,
+            name: (*name).to_string(),
+            code: info.ty() as u32,
+            dims_declared: info.shape().iter().map(|&d| d as usize).collect(),
+            byte_start: start,
+            byte_end: start + info.nbytes() as u64,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -290,25 +256,20 @@ fn only_in<'a>(a: &'a [Facts], b: &[Facts]) -> Vec<&'a str> {
 
 /// Same key SET, named on both sides of a mismatch. Values are not compared
 /// — see the module doc's "does NOT check" section.
-fn metadata_key_sets_agree(
-    meta: &GgufMetadata,
-    fuel_meta: &std::collections::HashMap<String, fuel_formats::gguf::Value>,
-    file: &str,
-) {
+fn metadata_key_sets_agree(meta: &GgufMetadata, other: &ggus::GGuf<'_>, file: &str) {
     let mlmf_keys: std::collections::BTreeSet<&str> = meta.keys().into_iter().collect();
-    let fuel_keys: std::collections::BTreeSet<&str> =
-        fuel_meta.keys().map(String::as_str).collect();
-    let missing_from_fuel: Vec<&str> = mlmf_keys.difference(&fuel_keys).copied().collect();
-    let missing_from_mlmf: Vec<&str> = fuel_keys.difference(&mlmf_keys).copied().collect();
+    let other_keys: std::collections::BTreeSet<&str> = other.meta_kvs.keys().copied().collect();
+    let missing_from_other: Vec<&str> = mlmf_keys.difference(&other_keys).copied().collect();
+    let missing_from_mlmf: Vec<&str> = other_keys.difference(&mlmf_keys).copied().collect();
     assert_eq!(
-        missing_from_fuel,
+        missing_from_other,
         Vec::<&str>::new(),
-        "{file}: metadata keys mlmf has that fuel does not"
+        "{file}: metadata keys mlmf has that ggus does not"
     );
     assert_eq!(
         missing_from_mlmf,
         Vec::<&str>::new(),
-        "{file}: metadata keys fuel has that mlmf does not"
+        "{file}: metadata keys ggus has that mlmf does not"
     );
 }
 
@@ -367,7 +328,7 @@ fn the_corpus_is_present_and_the_harness_resolves_it() {
 #[derive(Default)]
 struct Tally {
     both_ok: usize,
-    fuel_refused_known_divergence: usize,
+    other_refused_unsupported: usize,
     both_refused: usize,
     payload_tensors: usize,
     payload_bytes: u64,
@@ -381,49 +342,52 @@ impl Tally {
                 self.payload_tensors += n;
                 self.payload_bytes += nbytes;
             }
-            Outcome::FuelRefusedKnownDivergence => self.fuel_refused_known_divergence += 1,
+            Outcome::OtherRefusedUnsupported => self.other_refused_unsupported += 1,
             Outcome::BothRefused => self.both_refused += 1,
         }
     }
 }
 
-/// What happened on one file. `mlmf` refusing a file `fuel` reads is not a
+/// What happened on one file. `mlmf` refusing a file `ggus` reads is not a
 /// variant here: [`assess_file`] panics on that arm directly, because it is
 /// a regression, not an outcome to tally alongside the expected ones.
 enum Outcome {
     BothAgreed(usize, u64),
-    FuelRefusedKnownDivergence,
+    OtherRefusedUnsupported,
     BothRefused,
 }
 
 /// Every assertion AD-1 makes about one file, given both sides' parse
 /// results. Panics (naming the file and, where applicable, the tensor) on
-/// any disagreement that is not one of the two documented, expected
-/// divergences.
+/// any disagreement that is not the one documented, expected refusal.
 fn assess_file(
     file: &str,
     bytes: &[u8],
     mlmf: &Result<Vec<Facts>, String>,
-    fuel: &Result<Vec<Facts>, String>,
+    other: &Result<Vec<Facts>, String>,
 ) -> Outcome {
-    match (mlmf, fuel) {
+    match (mlmf, other) {
         (Ok(m), Ok(f)) => {
             let (n, nbytes) = assert_descriptors_agree(file, bytes, m, f);
             Outcome::BothAgreed(n, nbytes)
         }
-        (Ok(_), Err(fuel_err)) => {
-            // The documented divergence. Assert it is what we think it is,
-            // not just that it happened, so a DIFFERENT refusal reason does
-            // not hide behind this arm.
+        (Ok(_), Err(other_err)) => {
+            // The two documented limits: ggus reads GGUF v3 in native byte
+            // order only, and its block sizes for IQ4_NL and IQ4_XS disagree
+            // with ggml's (see the module doc), which makes its own tensor
+            // table overrun the file. Assert the refusal is one of those, not
+            // just that it happened, so a DIFFERENT refusal reason does not
+            // hide behind this arm.
             assert!(
-                fuel_err.contains("unknown dtype"),
-                "{file}: fuel refused for an UNEXPECTED reason (expected an unknown-ggml-dtype error): {fuel_err}"
+                other_err.contains("version not support")
+                    || other_err.contains("ggus panicked while parsing"),
+                "{file}: ggus refused for an UNEXPECTED reason (expected an unsupported version or its own tensor table overrunning the file): {other_err}"
             );
-            Outcome::FuelRefusedKnownDivergence
+            Outcome::OtherRefusedUnsupported
         }
         (Err(_), Err(_)) => Outcome::BothRefused,
         (Err(mlmf_err), Ok(_)) => panic!(
-            "{file}: mlmf refused a file fuel reads cleanly -- \
+            "{file}: mlmf refused a file ggus reads cleanly -- \
              that is a REGRESSION in the port, not an expected divergence: {mlmf_err}"
         ),
     }
@@ -433,28 +397,27 @@ fn assess_file(
 /// both sides parsed successfully.
 fn assert_descriptors_agree(file: &str, bytes: &[u8], m: &[Facts], f: &[Facts]) -> (usize, u64) {
     // Metadata key sets. Re-parsed here rather than threaded out of
-    // mlmf_facts/fuel_facts, both of which discard their metadata object
+    // mlmf_facts/ggus_facts, both of which discard their metadata object
     // once the tensor directory is built -- cheap to redo since
     // GgufMetadata indexes without decoding (crates/mlmf-gguf/src/lib.rs's
     // own doc) and both `Ok` results already prove this file parses.
     let (meta, _) = GgufMetadata::parse(bytes, file).expect("proven Ok by the caller");
-    let mut cursor = Cursor::new(bytes);
-    let content = fuel_formats::gguf::Content::read(&mut cursor).expect("proven Ok by the caller");
-    metadata_key_sets_agree(&meta, &content.metadata, file);
+    let other = ggus::GGuf::new(bytes).expect("proven Ok by the caller");
+    metadata_key_sets_agree(&meta, &other, file);
 
     // Same tensor SET, named on both sides of a mismatch rather than just
     // counted (CLAUDE.md §5: "Names, never counts").
-    let missing_from_fuel = only_in(m, f);
+    let missing_from_other = only_in(m, f);
     let missing_from_mlmf = only_in(f, m);
     assert_eq!(
-        missing_from_fuel,
+        missing_from_other,
         Vec::<&str>::new(),
-        "{file}: tensors mlmf has that fuel does not"
+        "{file}: tensors mlmf has that ggus does not"
     );
     assert_eq!(
         missing_from_mlmf,
         Vec::<&str>::new(),
-        "{file}: tensors fuel has that mlmf does not"
+        "{file}: tensors ggus has that mlmf does not"
     );
 
     for mf in m {
@@ -469,7 +432,7 @@ fn assert_descriptors_agree(file: &str, bytes: &[u8], m: &[Facts], f: &[Facts]) 
         );
         assert_eq!(
             mf.dims_declared, ff.dims_declared,
-            "{file}/{}: shape disagrees once fuel's reversal is undone",
+            "{file}/{}: declared-order shape disagrees",
             mf.name
         );
         assert_eq!(
@@ -483,7 +446,7 @@ fn assert_descriptors_agree(file: &str, bytes: &[u8], m: &[Facts], f: &[Facts]) 
 }
 
 /// AD-1's payload half for GGUF (ROADMAP S-39), the weak form described in
-/// the file doc: mlmf's `tensor_bytes` against `bytes` sliced by fuel's
+/// the file doc: mlmf's `tensor_bytes` against `bytes` sliced by ggus's
 /// range. Returns `(tensors, bytes)` compared so the caller can assert the
 /// population.
 fn assert_payloads_agree(
@@ -498,7 +461,7 @@ fn assert_payloads_agree(
     for ff in f {
         let d = tensors
             .tensor(&ff.name)
-            .unwrap_or_else(|| panic!("{file}/{}: fuel has it, mlmf does not", ff.name));
+            .unwrap_or_else(|| panic!("{file}/{}: ggus has it, mlmf does not", ff.name));
         let mine = tensors
             .tensor_bytes(d)
             .unwrap_or_else(|e| panic!("{file}/{}: mlmf tensor_bytes: {e}", ff.name));
@@ -508,7 +471,7 @@ fn assert_payloads_agree(
         );
         assert!(
             mine.as_ref() == &bytes[start..end],
-            "{file}/{}: payload bytes differ from fuel's range",
+            "{file}/{}: payload bytes differ from ggus's range",
             ff.name
         );
         total += mine.len() as u64;
@@ -517,7 +480,7 @@ fn assert_payloads_agree(
 }
 
 /// The differential proper: every file's tensor descriptors and metadata
-/// key sets, compared against fuel's live parser. Presence/resolution is
+/// key sets, compared against ggus. Presence/resolution is
 /// [`the_corpus_is_present_and_the_harness_resolves_it`]'s job; this test
 /// assumes that one already established the corpus is walkable and only
 /// asserts agreement.
@@ -540,8 +503,8 @@ fn descriptors_agree_over_the_corpus() {
         }
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
         let mlmf = mlmf_facts_sorted(&bytes, file);
-        let fuel = fuel_facts(&bytes);
-        tally.record(assess_file(file, &bytes, &mlmf, &fuel));
+        let other = ggus_facts(&bytes);
+        tally.record(assess_file(file, &bytes, &mlmf, &other));
         checked += 1;
     }
 
@@ -557,29 +520,12 @@ fn descriptors_agree_over_the_corpus() {
     use std::io::Write as _;
     let _ = writeln!(
         std::io::stderr(),
-        "{}: AD-1 ran on {checked} files ({skipped_local_only} local-only files not present here): {} agreed, {} show the known ggml-coverage divergence, {} both refused. Payload (weak form, against fuel's range): {} tensors, {} bytes.",
+        "{}: AD-1 ran on {checked} files ({skipped_local_only} local-only files not present here): {} agreed, {} refused by ggus (unsupported version, or its own table overrunning the file), {} both refused. Payload (mlmf's bytes against ggus's range): {} tensors, {} bytes.",
         mlmf_core::NOTICE_TOKEN,
         tally.both_ok,
-        tally.fuel_refused_known_divergence,
+        tally.other_refused_unsupported,
         tally.both_refused,
         tally.payload_tensors,
         tally.payload_bytes
-    );
-}
-
-/// The reversal documented at the top of this file, pinned as its own
-/// assertion so a future reader does not have to infer it from the main
-/// loop's `dims.reverse()` call.
-#[test]
-fn shapes_agree_once_the_known_reversal_is_undone() {
-    // A minimal two-dim synthetic case rather than the corpus, so this test
-    // runs even when the corpus is absent -- it is asserting a property of
-    // the TWO CRATES' conventions, not of any particular file.
-    let mut fuel_order = vec![4096usize, 11008];
-    let mlmf_order = vec![11008usize, 4096];
-    fuel_order.reverse();
-    assert_eq!(
-        fuel_order, mlmf_order,
-        "fuel's reversed dims must equal mlmf's declared-order dims for this to be the SAME tensor"
     );
 }
