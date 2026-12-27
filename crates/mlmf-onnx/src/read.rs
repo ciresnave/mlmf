@@ -331,22 +331,28 @@ fn pair(body: &[u8], base: usize, what: &'static str, k: u64, v: u64) -> Res<(St
 
 /// One `Dimension`: its size or symbol, and `denotation` (3).
 fn dim(body: &[u8], base: usize) -> Res<(Option<Dim>, Option<String>)> {
-    let (mut out, mut denotation) = (None, None);
-    for f in Fields::new(body, base) {
-        let f = f?;
-        match f.number {
-            1 => out = Some(Dim::Value(f.int("TensorShapeProto.Dimension.dim_value")?)),
-            2 => {
-                out = Some(Dim::Param(string(
-                    &f,
-                    "TensorShapeProto.Dimension.dim_param",
-                )?))
-            }
-            3 => denotation = Some(string(&f, "TensorShapeProto.Dimension.denotation")?),
-            _ => {}
+    let (mut size, mut denotation) = (None, None);
+    walk(body, base, |f| {
+        if f.number == 3 {
+            denotation = Some(string(f, "TensorShapeProto.Dimension.denotation")?);
+        } else if let Some(d) = dim_size(f)? {
+            size = Some(d);
         }
-    }
-    Ok((out, denotation))
+        Ok(())
+    })?;
+    Ok((size, denotation))
+}
+
+/// `dim_value` (1) or `dim_param` (2); `None` for any other field.
+fn dim_size(f: &Field<'_>) -> Res<Option<Dim>> {
+    Ok(match f.number {
+        1 => Some(Dim::Value(f.int("TensorShapeProto.Dimension.dim_value")?)),
+        2 => Some(Dim::Param(string(
+            f,
+            "TensorShapeProto.Dimension.dim_param",
+        )?)),
+        _ => None,
+    })
 }
 
 /// A `TensorShapeProto`: the dimensions and each one's denotation.
@@ -434,14 +440,17 @@ fn type_field(out: &mut ParsedValue, t: &Field<'_>) -> Res<()> {
 }
 
 /// A `TypeProto.value` arm: a tensor is read, any other is kept as bytes.
+/// `value` is a `oneof`, so an arm also clears what another arm left.
 fn type_arm(out: &mut ParsedValue, kind: TypeKind, t: &Field<'_>) -> Res<()> {
     out.type_kind = Some(kind);
     if kind == TypeKind::Tensor {
         let (b, at) = t.bytes("TypeProto.tensor_type")?;
         let t = tensor_type(b, at)?;
         (out.elem_type, out.shape, out.dim_denotations) = (t.elem, t.shape, t.denotations);
+        out.type_body = None;
     } else {
         out.type_body = Some(t.span("TypeProto.value")?);
+        (out.elem_type, out.shape, out.dim_denotations) = (None, None, None);
     }
     Ok(())
 }
