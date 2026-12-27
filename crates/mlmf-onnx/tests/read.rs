@@ -544,3 +544,96 @@ fn sabotage_a_type_denotation_that_is_not_utf8_is_an_error() {
     file[11] = 0xff;
     assert!(parse_model(&file).is_err());
 }
+
+fn tensor_with_dims(dims: &[Vec<u8>]) -> Vec<u8> {
+    let shape = dims.iter().map(|d| ld(1, d)).collect::<Vec<_>>().concat();
+    ld(1, &[varint_field(1, 1), ld(2, &shape)].concat())
+}
+
+#[test]
+fn a_dimension_denotation_is_kept_beside_its_dimension() {
+    let sized = [varint_field(1, 2), ld(3, b"BATCH")].concat();
+    let named = ld(2, b"n");
+    let file = input_with_type(&tensor_with_dims(&[sized, named, Vec::new()]));
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(
+        v.shape,
+        Some(vec![
+            Some(Dim::Value(2)),
+            Some(Dim::Param("n".into())),
+            None
+        ])
+    );
+    assert_eq!(
+        v.dim_denotations,
+        Some(vec![Some("BATCH".to_string()), None, None])
+    );
+    let no_shape = input_with_type(&ld(1, &varint_field(1, 1)));
+    assert_eq!(
+        parse_model(&no_shape).unwrap().inputs[0].dim_denotations,
+        None
+    );
+}
+
+#[test]
+fn sabotage_a_dimension_denotation_that_is_not_utf8_is_an_error() {
+    let mut file = input_with_type(&tensor_with_dims(&[ld(3, b"QQ")]));
+    let anchor = [0x1a, 2, b'Q', b'Q'];
+    let at: Vec<usize> = (0..file.len() - 3)
+        .filter(|&i| file[i..i + 4] == anchor)
+        .collect();
+    assert_eq!(at.len(), 1, "anchor: dimension denotation");
+    file[at[0] + 2] = 0xff;
+    assert!(parse_model(&file).is_err());
+}
+
+#[test]
+fn the_last_type_arm_wins_whole() {
+    let tensor = tensor_with_dims(&[ld(3, b"BATCH")]);
+    let sequence = ld(4, b"seq");
+
+    let file = input_with_type(&[tensor.clone(), sequence.clone()].concat());
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(v.type_kind, Some(TypeKind::Sequence));
+    assert_eq!(&file[v.type_body.clone().unwrap()], b"seq");
+    assert_eq!(
+        (
+            v.elem_type,
+            v.dtype,
+            v.shape.clone(),
+            v.dim_denotations.clone()
+        ),
+        (None, None, None, None)
+    );
+
+    let file = input_with_type(&[sequence, tensor].concat());
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(v.type_kind, Some(TypeKind::Tensor));
+    assert_eq!((v.elem_type, v.type_body.clone()), (Some(1), None));
+    assert_eq!(v.dim_denotations, Some(vec![Some("BATCH".to_string())]));
+}
+
+#[test]
+fn an_empty_denotation_and_a_scalar_shape_are_present_not_absent() {
+    let file = input_with_type(&tensor_with_dims(&[ld(3, b"")]));
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(v.dim_denotations, Some(vec![Some(String::new())]));
+
+    let file = input_with_type(&tensor_with_dims(&[]));
+    let v = &parse_model(&file).unwrap().inputs[0];
+    assert_eq!(
+        (v.shape.clone(), v.dim_denotations.clone()),
+        (Some(vec![]), Some(vec![]))
+    );
+}
+
+#[test]
+fn a_dimension_denotation_is_kept_on_outputs_and_value_info() {
+    let ty = tensor_with_dims(&[ld(3, b"BATCH")]);
+    let value = [ld(1, b"x"), ld(2, &ty)].concat();
+    let file = ld(7, &[ld(12, &value), ld(13, &value)].concat());
+    let m = parse_model(&file).unwrap();
+    let want = Some(vec![Some("BATCH".to_string())]);
+    assert_eq!(m.outputs[0].dim_denotations, want);
+    assert_eq!(m.value_info[0].dim_denotations, want);
+}

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-26
+
+### Added
+
+- `mlmf_onnx::ParsedValue::dim_denotations`: `TensorShapeProto.Dimension.denotation` for each dimension of `shape`, in the same order and of the same length, `None` for a dimension that carries none, and `None` as a whole when the value has no shape. A denotation that is not UTF-8 is a read error, as for the other text fields. Checked against `onnx.proto3` on `main`. This covers tensor values only: a non-tensor type arm (`type_body`) is still kept as bytes, shapes and denotations inside it included. Reading only: `ValueInfo`, which the writer takes, has no denotation field, so writing a model back does not carry them.
+
+### Breaking
+
+- `ParsedValue` gains a public field, so code that builds one with a struct literal must name it.
+
+### Fixed
+
+- A `TypeProto` holding two different `value` arms now reads as the last one only, as protobuf `oneof` requires. Before, the first arm's element type and shape, or its `type_body`, stayed beside the second arm's kind.
+
 ## [0.15.0] - 2026-12-25
 
 ### Added
