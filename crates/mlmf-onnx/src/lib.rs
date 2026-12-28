@@ -37,6 +37,7 @@ pub use encode::{
     Dim, EncodeError, Initializer, OnnxModel, OpsetImport, ValueInfo, encode_model, onnx_data_type,
 };
 pub use read::{
-    OnnxFile, OnnxTensor, ParseError, ParsedAnnotation, ParsedFunction, ParsedOpset, ParsedSparse,
-    ParsedValue, TensorData, TypeKind, TypedValues, dtype_of_onnx, parse_model,
+    MAX_TYPE_DEPTH, OnnxFile, OnnxTensor, ParseError, ParsedAnnotation, ParsedFunction,
+    ParsedOpset, ParsedSparse, ParsedType, ParsedValue, TensorData, TypeContents, TypeKind,
+    TypedValues, dtype_of_onnx, parse_model,
 };

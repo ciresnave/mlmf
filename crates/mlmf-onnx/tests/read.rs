@@ -10,8 +10,8 @@
 
 use mlmf_core::DType;
 use mlmf_onnx::{
-    Dim, OnnxFile, OnnxModel, OpsetImport, ParseError, ParsedValue, TensorData, TypeKind,
-    dtype_of_onnx, encode_model, onnx_data_type, parse_model,
+    Dim, MAX_TYPE_DEPTH, OnnxFile, OnnxModel, OpsetImport, ParseError, ParsedValue, TensorData,
+    TypeContents, TypeKind, dtype_of_onnx, encode_model, onnx_data_type, parse_model,
 };
 
 const GOLDEN: &[u8] = include_bytes!("golden.onnx");
@@ -500,10 +500,11 @@ fn a_non_tensor_type_is_named_and_kept_as_bytes() {
         (9, TypeKind::Optional),
     ];
     for (field, kind) in cases {
-        let file = input_with_type(&ld(field, b"armbody"));
+        // Field 15 is in none of the arm messages, so each reads it as empty.
+        let file = input_with_type(&ld(field, &ld(15, b"armbody")));
         let v = &parse_model(&file).unwrap().inputs[0];
         assert_eq!(v.type_kind, Some(kind), "field {field}");
-        assert_eq!(&file[v.type_body.clone().unwrap()], b"armbody");
+        assert_eq!(&file[v.type_body.clone().unwrap()], &ld(15, b"armbody"));
         assert_eq!(
             (v.elem_type, v.shape.clone()),
             (None, None),
@@ -590,12 +591,12 @@ fn sabotage_a_dimension_denotation_that_is_not_utf8_is_an_error() {
 #[test]
 fn the_last_type_arm_wins_whole() {
     let tensor = tensor_with_dims(&[ld(3, b"BATCH")]);
-    let sequence = ld(4, b"seq");
+    let sequence = ld(4, &ld(15, b"seq"));
 
     let file = input_with_type(&[tensor.clone(), sequence.clone()].concat());
     let v = &parse_model(&file).unwrap().inputs[0];
     assert_eq!(v.type_kind, Some(TypeKind::Sequence));
-    assert_eq!(&file[v.type_body.clone().unwrap()], b"seq");
+    assert_eq!(&file[v.type_body.clone().unwrap()], &ld(15, b"seq"));
     assert_eq!(
         (
             v.elem_type,
@@ -748,4 +749,94 @@ fn an_external_tensor_reports_no_in_file_location_even_with_inline_values() {
         m.initializers[0].data,
         TensorData::External(vec![("location".into(), "w.bin".into())])
     );
+}
+
+fn contents_of(arm: &[u8]) -> TypeContents {
+    let v = &parse_model(&input_with_type(arm)).unwrap().inputs[0].clone();
+    v.type_contents.clone().expect("a non-tensor arm")
+}
+
+#[test]
+fn a_sequence_of_optional_tensors_is_read_to_the_bottom() {
+    let tensor = ld(1, &varint_field(1, 7));
+    let optional = ld(9, &ld(1, &tensor));
+    let got = contents_of(&ld(4, &ld(1, &[optional, ld(6, b"D")].concat())));
+    let TypeContents::Sequence(Some(elem)) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(elem.kind, Some(TypeKind::Optional));
+    assert_eq!(elem.denotation.as_deref(), Some("D"));
+    let Some(TypeContents::Optional(Some(inner))) = &elem.contents else {
+        panic!("{elem:?}");
+    };
+    assert_eq!(
+        (inner.kind, inner.elem_type, inner.shape.clone()),
+        (Some(TypeKind::Tensor), Some(7), None)
+    );
+}
+
+#[test]
+fn map_opaque_and_sparse_arms_report_only_what_is_written() {
+    let value = ld(1, &varint_field(1, 1));
+    let got = contents_of(&ld(5, &[varint_field(1, 8), ld(2, &value)].concat()));
+    let TypeContents::Map {
+        key_type,
+        value_type,
+    } = got
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (key_type, value_type.unwrap().elem_type),
+        (Some(8), Some(1))
+    );
+
+    assert_eq!(
+        contents_of(&ld(7, &ld(2, b"Blob"))),
+        TypeContents::Opaque {
+            domain: None,
+            name: Some("Blob".into())
+        }
+    );
+
+    let dims = ld(2, &ld(1, &varint_field(1, 3)));
+    let got = contents_of(&ld(8, &dims));
+    let TypeContents::SparseTensor {
+        elem_type, shape, ..
+    } = got
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!((elem_type, shape.map(|s| s.len())), (None, Some(1)));
+
+    let empty = contents_of(&ld(4, &[]));
+    assert_eq!(empty, TypeContents::Sequence(None));
+}
+
+/// A `TypeProto` with `levels` sequences around an empty type.
+fn sequences(levels: usize) -> Vec<u8> {
+    (0..levels).fold(Vec::new(), |t, _| long(4, &long(1, &t)))
+}
+
+/// Like [`ld`], for a body of any length.
+fn long(field: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![field << 3 | 2];
+    let mut n = body.len();
+    while n >= 128 {
+        v.push((n & 0x7f) as u8 | 0x80);
+        n >>= 7;
+    }
+    v.push(n as u8);
+    v.extend_from_slice(body);
+    v
+}
+
+#[test]
+fn types_nested_too_deep_are_an_error() {
+    let file = |levels| long(7, &long(11, &long(2, &sequences(levels))));
+    assert!(parse_model(&file(MAX_TYPE_DEPTH - 1)).is_ok());
+    assert!(matches!(
+        parse_model(&file(MAX_TYPE_DEPTH)),
+        Err(ParseError::TypeTooDeep { .. })
+    ));
 }

@@ -13,6 +13,9 @@ use mlmf_core::DType;
 use crate::encode::Dim;
 use crate::scan::{Field, Fields, Scalar};
 
+/// How many `TypeProto`s may be nested in one another. The reader recurses
+/// once per level, so a file cannot be allowed to choose the number.
+pub const MAX_TYPE_DEPTH: usize = 32;
 /// `TensorProto.data_location` value that means the bytes live elsewhere.
 const EXTERNAL: i64 = 1;
 /// `TensorProto` fields that hold elements as typed, repeated values rather
@@ -126,6 +129,58 @@ pub enum TypeKind {
     Opaque,
 }
 
+/// A `TypeProto` found inside another one.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParsedType {
+    /// Which arm it holds; `None` if it holds none.
+    pub kind: Option<TypeKind>,
+    /// The `elem_type` code of a `tensor_type` arm, as written.
+    pub elem_type: Option<i32>,
+    /// The shape of a `tensor_type` arm; `None` if the file has none.
+    pub shape: Option<Shape>,
+    /// One entry per dimension of `shape`, as in [`ParsedValue`].
+    pub dim_denotations: Option<Vec<Option<String>>>,
+    /// What any other arm declares.
+    pub contents: Option<TypeContents>,
+    /// `TypeProto.denotation`; `None` if the file has none.
+    pub denotation: Option<String>,
+}
+
+/// What a non-tensor `TypeProto` arm declares. Every `None` means the file
+/// does not write that field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TypeContents {
+    /// `sequence_type`: the element type (1).
+    Sequence(Option<Box<ParsedType>>),
+    /// `optional_type`: the element type (1).
+    Optional(Option<Box<ParsedType>>),
+    /// `map_type`.
+    Map {
+        /// `key_type` (1), an element type code.
+        key_type: Option<i32>,
+        /// `value_type` (2).
+        value_type: Option<Box<ParsedType>>,
+    },
+    /// `sparse_tensor_type`.
+    SparseTensor {
+        /// `elem_type` (1), as written.
+        elem_type: Option<i32>,
+        /// `shape` (2).
+        shape: Option<Shape>,
+        /// One entry per dimension of `shape`.
+        dim_denotations: Option<Vec<Option<String>>>,
+    },
+    /// `opaque_type`.
+    Opaque {
+        /// `domain` (1).
+        domain: Option<String>,
+        /// `name` (2).
+        name: Option<String>,
+    },
+}
+
 /// A graph input, output or value-info entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedValue {
@@ -147,6 +202,8 @@ pub struct ParsedValue {
     /// The message of any arm but `tensor_type`, as a range of the input;
     /// never interpreted. `None` for a tensor or when there is no type.
     pub type_body: Option<Range<usize>>,
+    /// What the arm in `type_body` declares; `None` when `type_body` is.
+    pub type_contents: Option<TypeContents>,
     /// `TypeProto.denotation`; `None` if the file has none.
     pub type_denotation: Option<String>,
     /// `doc_string`; `None` if the file has none.
@@ -301,6 +358,11 @@ pub enum ParseError {
         /// Offset of the tag.
         offset: usize,
     },
+    /// `TypeProto`s are nested more than [`MAX_TYPE_DEPTH`] deep.
+    TypeTooDeep {
+        /// Offset of the type that is one too deep.
+        offset: usize,
+    },
     /// A string field is not UTF-8.
     NotUtf8 {
         /// The message and field.
@@ -313,6 +375,9 @@ pub enum ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TypeTooDeep { offset } => {
+                write!(f, "type at {offset} is nested over {MAX_TYPE_DEPTH} deep")
+            }
             Self::Truncated { offset } => write!(f, "input ends inside a field at {offset}"),
             Self::BadVarint { offset } => write!(f, "varint at {offset} is longer than 10 bytes"),
             Self::BadWireType { offset, wire_type } => {
@@ -400,15 +465,16 @@ struct TensorTy {
     denotations: Option<Vec<Option<String>>>,
 }
 
-/// `TypeProto.tensor_type` (1) holding `elem_type` (1) and `shape` (2).
-fn tensor_type(body: &[u8], base: usize) -> Res<TensorTy> {
+/// `elem_type` (1) and `shape` (2), as `TypeProto.Tensor` and
+/// `TypeProto.SparseTensor` both hold them.
+fn tensor_type(body: &[u8], base: usize, names: [&'static str; 2]) -> Res<TensorTy> {
     let mut out = TensorTy::default();
     for f in Fields::new(body, base) {
         let f = f?;
         match f.number {
-            1 => out.elem = Some(narrow(f.int("TypeProto.Tensor.elem_type")?)),
+            1 => out.elem = Some(narrow(f.int(names[0])?)),
             2 => {
-                let (b, at) = f.bytes("TypeProto.Tensor.shape")?;
+                let (b, at) = f.bytes(names[1])?;
                 let (dims, denotations) = shape(b, at)?;
                 (out.shape, out.denotations) = (Some(dims), Some(denotations));
             }
@@ -431,11 +497,6 @@ fn walk(body: &[u8], base: usize, mut each: impl FnMut(&Field<'_>) -> Res<()>) -
     Ok(())
 }
 
-/// `TypeProto`: its `tensor_type` (1) fills `out`'s element type and shape.
-fn type_proto(body: &[u8], base: usize, out: &mut ParsedValue) -> Res<()> {
-    walk(body, base, |t| type_field(out, t))
-}
-
 /// The `TypeProto.value` arm a field number names.
 const fn type_kind_of(number: u64) -> Option<TypeKind> {
     match number {
@@ -449,32 +510,128 @@ const fn type_kind_of(number: u64) -> Option<TypeKind> {
     }
 }
 
+/// A `TypeProto` being read, and where its non-tensor arm is.
+#[derive(Default)]
+struct TypeRead {
+    ty: ParsedType,
+    body: Option<Range<usize>>,
+}
+
+/// Read the `TypeProto` at `body` into `out`, `depth` levels down.
+fn type_proto(body: &[u8], base: usize, depth: usize, out: &mut TypeRead) -> Res<()> {
+    if depth >= MAX_TYPE_DEPTH {
+        return Err(ParseError::TypeTooDeep { offset: base });
+    }
+    walk(body, base, |t| type_field(out, depth, t))
+}
+
 /// One `TypeProto` field: an arm, or `denotation` (6).
-fn type_field(out: &mut ParsedValue, t: &Field<'_>) -> Res<()> {
+fn type_field(out: &mut TypeRead, depth: usize, t: &Field<'_>) -> Res<()> {
     match type_kind_of(t.number) {
-        Some(kind) => type_arm(out, kind, t),
+        Some(kind) => type_arm(out, kind, depth, t),
         None if t.number == 6 => {
-            out.type_denotation = Some(string(t, "TypeProto.denotation")?);
+            out.ty.denotation = Some(string(t, "TypeProto.denotation")?);
             Ok(())
         }
         None => Ok(()),
     }
 }
 
-/// A `TypeProto.value` arm: a tensor is read, any other is kept as bytes.
-/// `value` is a `oneof`, so an arm also clears what another arm left.
-fn type_arm(out: &mut ParsedValue, kind: TypeKind, t: &Field<'_>) -> Res<()> {
-    out.type_kind = Some(kind);
+/// A `TypeProto.value` arm. `value` is a `oneof`, so an arm also clears what
+/// another arm left.
+fn type_arm(out: &mut TypeRead, kind: TypeKind, depth: usize, t: &Field<'_>) -> Res<()> {
+    let (b, at) = t.bytes("TypeProto.value")?;
+    out.ty = ParsedType {
+        kind: Some(kind),
+        denotation: out.ty.denotation.take(),
+        ..ParsedType::default()
+    };
+    out.body = None;
     if kind == TypeKind::Tensor {
-        let (b, at) = t.bytes("TypeProto.tensor_type")?;
-        let t = tensor_type(b, at)?;
-        (out.elem_type, out.shape, out.dim_denotations) = (t.elem, t.shape, t.denotations);
-        out.type_body = None;
+        let names = ["TypeProto.Tensor.elem_type", "TypeProto.Tensor.shape"];
+        let t = tensor_type(b, at, names)?;
+        (out.ty.elem_type, out.ty.shape, out.ty.dim_denotations) = (t.elem, t.shape, t.denotations);
     } else {
-        out.type_body = Some(t.span("TypeProto.value")?);
-        (out.elem_type, out.shape, out.dim_denotations) = (None, None, None);
+        out.body = Some(t.span("TypeProto.value")?);
+        out.ty.contents = Some(contents(kind, b, at, depth)?);
     }
     Ok(())
+}
+
+/// The message of a non-tensor arm.
+fn contents(kind: TypeKind, b: &[u8], at: usize, depth: usize) -> Res<TypeContents> {
+    Ok(match kind {
+        TypeKind::Sequence => TypeContents::Sequence(element(b, at, depth)?),
+        TypeKind::Optional => TypeContents::Optional(element(b, at, depth)?),
+        TypeKind::Map => map_type(b, at, depth)?,
+        TypeKind::Opaque => opaque_type(b, at)?,
+        TypeKind::SparseTensor | TypeKind::Tensor => sparse_type(b, at)?,
+    })
+}
+
+/// A `TypeProto` held by another one.
+fn nested(f: &Field<'_>, name: &'static str, depth: usize) -> Res<Option<Box<ParsedType>>> {
+    let (b, at) = f.bytes(name)?;
+    let mut inner = TypeRead::default();
+    type_proto(b, at, depth + 1, &mut inner)?;
+    Ok(Some(Box::new(inner.ty)))
+}
+
+/// `TypeProto.Sequence` or `TypeProto.Optional`: `elem_type` (1).
+fn element(body: &[u8], base: usize, depth: usize) -> Res<Option<Box<ParsedType>>> {
+    let mut out = None;
+    walk(body, base, |f| {
+        if f.number == 1 {
+            out = nested(f, "TypeProto elem_type", depth)?;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// `TypeProto.Map`: `key_type` (1) and `value_type` (2).
+fn map_type(body: &[u8], base: usize, depth: usize) -> Res<TypeContents> {
+    let (mut key_type, mut value_type) = (None, None);
+    walk(body, base, |f| {
+        match f.number {
+            1 => key_type = Some(narrow(f.int("TypeProto.Map.key_type")?)),
+            2 => value_type = nested(f, "TypeProto.Map.value_type", depth)?,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(TypeContents::Map {
+        key_type,
+        value_type,
+    })
+}
+
+/// `TypeProto.Opaque`: `domain` (1) and `name` (2).
+fn opaque_type(body: &[u8], base: usize) -> Res<TypeContents> {
+    let (mut domain, mut name) = (None, None);
+    walk(body, base, |f| {
+        match f.number {
+            1 => domain = Some(string(f, "TypeProto.Opaque.domain")?),
+            2 => name = Some(string(f, "TypeProto.Opaque.name")?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(TypeContents::Opaque { domain, name })
+}
+
+/// `TypeProto.SparseTensor`.
+fn sparse_type(body: &[u8], base: usize) -> Res<TypeContents> {
+    let names = [
+        "TypeProto.SparseTensor.elem_type",
+        "TypeProto.SparseTensor.shape",
+    ];
+    let t = tensor_type(body, base, names)?;
+    Ok(TypeContents::SparseTensor {
+        elem_type: t.elem,
+        shape: t.shape,
+        dim_denotations: t.denotations,
+    })
 }
 
 /// `ValueInfoProto` `doc_string` (3) and `metadata_props` (4).
@@ -491,6 +648,14 @@ fn value_notes(out: &mut ParsedValue, f: &Field<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Move what was read of a value's type into it.
+fn take_type(out: &mut ParsedValue, read: TypeRead) {
+    let t = read.ty;
+    (out.type_kind, out.type_body, out.type_contents) = (t.kind, read.body, t.contents);
+    (out.elem_type, out.shape, out.dim_denotations) = (t.elem_type, t.shape, t.dim_denotations);
+    out.type_denotation = t.denotation;
+}
+
 fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
     let mut out = ParsedValue {
         name: None,
@@ -499,11 +664,13 @@ fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
         shape: None,
         type_kind: None,
         type_body: None,
+        type_contents: None,
         dim_denotations: None,
         type_denotation: None,
         doc_string: None,
         metadata: Vec::new(),
     };
+    let mut ty = TypeRead::default();
     walk(body, base, |f| {
         value_notes(&mut out, f)?;
         match f.number {
@@ -512,12 +679,13 @@ fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
                 Ok(())
             }
             2 => {
-                let (ty, at) = f.bytes("ValueInfoProto.type")?;
-                type_proto(ty, at, &mut out)
+                let (b, at) = f.bytes("ValueInfoProto.type")?;
+                type_proto(b, at, 0, &mut ty)
             }
             _ => Ok(()),
         }
     })?;
+    take_type(&mut out, ty);
     out.dtype = out.elem_type.and_then(dtype_of_onnx);
     Ok(out)
 }
