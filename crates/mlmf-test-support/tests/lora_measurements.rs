@@ -5,8 +5,9 @@
 //! The table was produced by `tools/lora_measure.py`, an independent reader that
 //! shares no code with any mlmf crate. These tests read only the table, so they
 //! pin what was MEASURED; they do not exercise a reader (none exists yet).
-//! The set is eight weight files, so every claim below is "in these files", not
-//! "in all adapters": seven PEFT and one llama.cpp-converted GGUF (rank 32, llama).
+//! The set is nine weight files, so every claim below is "in these files", not
+//! "in all adapters": seven PEFT and two llama.cpp-converted GGUF (both llama:
+//! rank 32 F16, and rank 8 F32).
 //! Step 2 added two `use_rslora` adapters, two embedding adapters and a Gemma2
 //! one. A non-empty `rank_pattern` and a string `target_modules` were searched for
 //! on the Hub and NOT found, so nothing here says what those look like.
@@ -18,6 +19,8 @@ const LLAMA: &str =
     "ggml-org--lora-tests/LlamaForCausalLM/hidden_size=64/lora/adapter_model.safetensors";
 const GGUF: &str =
     "makaveli10--tinyllama-fc-lora-gguf/tinyllama-function-call-lora-adapter-250424-f16.gguf";
+
+const GGUF_F32: &str = "nhant--fingpt-mt_llama3-8b_lora-F32-GGUF/fingpt-mt_llama3-8b_lora-f32.gguf";
 
 const RSLORA_STR: &str = "Luongdzung--hoa-1b4-sft-mat-rslora/adapter_model.safetensors";
 const RSLORA_BOOL: &str = "Luongdzung--rsLora_500_last_question_wikiqa/adapter_model.safetensors";
@@ -180,6 +183,29 @@ fn gguf_adapter_declares_alpha_and_no_rank() {
     assert_eq!(get("adapter.lora.prompt_prefix"), None);
 }
 
+/// The second converter-written adapter: F32 halves, another rank and alpha,
+/// and only `attn_q` / `attn_v`, whose `out` dimensions differ.
+#[test]
+fn a_second_gguf_adapter_has_the_same_form_in_f32() {
+    let all = tensors(GGUF_F32);
+    assert_eq!(all.len(), 128);
+    assert!(all.iter().all(|t| t.dtype == "F32"));
+    let shape = |n: &str| {
+        all.iter()
+            .find(|t| t.name == format!("blk.0.{n}"))
+            .expect(n)
+            .shape
+            .clone()
+    };
+    assert_eq!(shape("attn_q.weight.lora_a"), [4096, 8]);
+    assert_eq!(shape("attn_q.weight.lora_b"), [8, 4096]);
+    assert_eq!(shape("attn_v.weight.lora_b"), [8, 1024]);
+    let get = |k: &str| kv_value(GGUF_F32, k);
+    assert_eq!(get("general.type").as_deref(), Some("'adapter'"));
+    assert_eq!(get("adapter.type").as_deref(), Some("'lora'"));
+    assert_eq!(get("adapter.lora.alpha").as_deref(), Some("32.0"));
+}
+
 #[test]
 fn the_table_covers_exactly_the_weight_files_and_configs() {
     let mut files: Vec<&str> = TABLE
@@ -194,11 +220,12 @@ fn the_table_covers_exactly_the_weight_files_and_configs() {
         .copied()
         .filter(|f| f.ends_with(".safetensors") || f.ends_with(".gguf"))
         .collect();
-    assert_eq!(weights.len(), 8, "{weights:?}");
+    assert_eq!(weights.len(), 9, "{weights:?}");
     for w in [
         OPT,
         LLAMA,
         GGUF,
+        GGUF_F32,
         RSLORA_STR,
         RSLORA_BOOL,
         EMBED_ONLY,

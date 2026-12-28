@@ -13,11 +13,11 @@
 //! 2. every tensor equal by name, ggml type, dims and payload bytes;
 //! 3. `GgufAdapterInfo` and the A/B pairing equal before and after.
 //!
-//! Each comparison is sabotaged and must go red. The corpus file
-//! (`MLMF_LORA_CORPUS`, default `C:/Models/lora-corpus`) is one adapter
-//! (llama.cpp's converter output, F16), so this announces `SKIPPED` without it
-//! and fails under `MLMF_CORPUS_REQUIRED`. Its limit, stated: one adapter file,
-//! F16 tensors only; no F32 or quantized adapter is exercised.
+//! Each comparison is sabotaged and must go red. The corpus files
+//! (`MLMF_LORA_CORPUS`, default `C:/Models/lora-corpus`) are two adapters
+//! (llama.cpp converter output, one F16 and one F32); an absent one announces
+//! `SKIPPED` and fails under `MLMF_CORPUS_REQUIRED`. Limit, stated: two adapter
+//! files; no quantized adapter is exercised.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -29,8 +29,26 @@ use mlmf_gguf::{GgufMetadata, GgufTensorToWrite, GgufVersion, encode_gguf, parse
 use mlmf_lora::{GgufAdapterInfo, pair_gguf_tensors};
 use mlmf_test_support as armed;
 
-const FILE: &str =
-    "makaveli10--tinyllama-fc-lora-gguf/tinyllama-function-call-lora-adapter-250424-f16.gguf";
+/// One corpus adapter and what was measured of it (`lora-measurements.tsv`).
+#[derive(Clone, Copy)]
+struct Case {
+    file: &'static str,
+    tensors: usize,
+    alpha: f64,
+}
+
+const CASES: [Case; 2] = [
+    Case {
+        file: "makaveli10--tinyllama-fc-lora-gguf/tinyllama-function-call-lora-adapter-250424-f16.gguf",
+        tensors: 308,
+        alpha: 16.0,
+    },
+    Case {
+        file: "nhant--fingpt-mt_llama3-8b_lora-F32-GGUF/fingpt-mt_llama3-8b_lora-f32.gguf",
+        tensors: 128,
+        alpha: 32.0,
+    },
+];
 
 /// A GGUF file as held: all metadata, and every tensor's type, dims, bytes.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,88 +163,90 @@ fn compare_tensors(a: &Tensors, b: &Tensors) -> Result<(), String> {
     Ok(())
 }
 
-fn corpus_file() -> Option<PathBuf> {
+fn corpus_file(file: &str) -> Option<PathBuf> {
     let root =
         std::env::var("MLMF_LORA_CORPUS").unwrap_or_else(|_| "C:/Models/lora-corpus".to_string());
-    let p = PathBuf::from(root).join(FILE);
+    let p = PathBuf::from(root).join(file);
     p.is_file().then_some(p)
 }
 
 /// The adapter bytes, or `None` after announcing the skip (a failure when required).
-fn adapter(test: &str) -> Option<Vec<u8>> {
-    match corpus_file() {
+fn adapter(test: &str, case: Case) -> Option<Vec<u8>> {
+    match corpus_file(case.file) {
         Some(p) => Some(std::fs::read(p).expect("read adapter")),
         None => {
             assert!(
                 !armed::armed("MLMF_CORPUS_REQUIRED"),
-                "{test}: MLMF_CORPUS_REQUIRED is set and the GGUF adapter is absent"
+                "{test}: MLMF_CORPUS_REQUIRED is set and {} is absent",
+                case.file
             );
             let _ = writeln!(
                 std::io::stderr(),
-                "{NOTICE_TOKEN}: SKIPPED {test} -- no GGUF adapter (set MLMF_LORA_CORPUS)"
+                "{NOTICE_TOKEN}: SKIPPED {test} -- no {} (set MLMF_LORA_CORPUS)",
+                case.file
             );
             None
         }
     }
 }
 
+/// Every case present, with its bytes.
+fn adapters(test: &str) -> impl Iterator<Item = (Case, Vec<u8>)> {
+    CASES
+        .into_iter()
+        .filter_map(move |c| adapter(test, c).map(|b| (c, b)))
+}
+
 #[test]
 fn a_real_gguf_adapter_round_trips_same_form() {
-    let Some(bytes) = adapter("a_real_gguf_adapter_round_trips_same_form") else {
-        return;
-    };
-    let before = hold(&bytes);
-    // Non-vacuity: the measured population (lora-measurements.tsv).
-    assert_eq!(
-        before.meta["general.type"],
-        MetaValue::String("adapter".into())
-    );
-    assert!(
-        before.tensors.len() > 100,
-        "{} tensors",
-        before.tensors.len()
-    );
-    let out = write_back(&bytes);
-    let after = hold(&out);
-    compare(&before, &after).expect("same metadata, same tensors, byte for byte");
+    for (case, bytes) in adapters("a_real_gguf_adapter_round_trips_same_form") {
+        let before = hold(&bytes);
+        // Non-vacuity: the measured population (lora-measurements.tsv).
+        assert_eq!(
+            before.meta["general.type"],
+            MetaValue::String("adapter".into())
+        );
+        assert_eq!(before.tensors.len(), case.tensors, "{}", case.file);
+        let out = write_back(&bytes);
+        let after = hold(&out);
+        compare(&before, &after).expect("same metadata, same tensors, byte for byte");
+    }
 }
 
 #[test]
 fn nothing_is_added_and_the_declared_fields_and_pairing_survive() {
-    let Some(bytes) = adapter("nothing_is_added_and_the_declared_fields_and_pairing_survive")
-    else {
-        return;
-    };
-    let out = write_back(&bytes);
-    let (m0, _) = GgufMetadata::parse(&bytes, "in").expect("in");
-    let (m1, _) = GgufMetadata::parse(&out, "out").expect("out");
-    let (mut k0, mut k1) = (m0.keys(), m1.keys());
-    k0.sort_unstable();
-    k1.sort_unstable();
-    assert_eq!(k0, k1, "no key added, none dropped");
-    let (i0, i1) = (
-        GgufAdapterInfo::from_source(&m0),
-        GgufAdapterInfo::from_source(&m1),
-    );
-    assert_eq!(i0, i1);
-    assert!(i1.is_adapter());
-    assert_eq!(i1.lora_alpha, Some(16.0), "declared alpha, not defaulted");
-    let (t0, _) = parse_tensors(&bytes, &m0, "in").expect("in");
-    let (t1, _) = parse_tensors(&out, &m1, "out").expect("out");
-    let (p0, p1) = (
-        pair_gguf_tensors(t0.tensors()),
-        pair_gguf_tensors(t1.tensors()),
-    );
-    assert!(!p0.pairs.is_empty(), "population: the file has pairs");
-    assert_eq!(p0.pairs.len(), p1.pairs.len());
-    assert_eq!(p0.orphans.len(), p1.orphans.len());
-    assert_eq!(p0.others.len(), p1.others.len());
+    for (case, bytes) in adapters("nothing_is_added_and_the_declared_fields_and_pairing_survive") {
+        let out = write_back(&bytes);
+        let (m0, _) = GgufMetadata::parse(&bytes, "in").expect("in");
+        let (m1, _) = GgufMetadata::parse(&out, "out").expect("out");
+        let (mut k0, mut k1) = (m0.keys(), m1.keys());
+        k0.sort_unstable();
+        k1.sort_unstable();
+        assert_eq!(k0, k1, "no key added, none dropped");
+        let (i0, i1) = (
+            GgufAdapterInfo::from_source(&m0),
+            GgufAdapterInfo::from_source(&m1),
+        );
+        assert_eq!(i0, i1);
+        assert!(i1.is_adapter());
+        assert_eq!(i1.lora_alpha, Some(case.alpha), "declared, not defaulted");
+        let (t0, _) = parse_tensors(&bytes, &m0, "in").expect("in");
+        let (t1, _) = parse_tensors(&out, &m1, "out").expect("out");
+        let (p0, p1) = (
+            pair_gguf_tensors(t0.tensors()),
+            pair_gguf_tensors(t1.tensors()),
+        );
+        assert_eq!(p0.pairs.len(), case.tensors / 2, "{}", case.file);
+        assert_eq!(p0.pairs.len(), p1.pairs.len());
+        assert_eq!(p0.orphans.len(), p1.orphans.len());
+        assert_eq!(p0.others.len(), p1.others.len());
+    }
 }
 
 // ---- sabotage ---------------------------------------------------------------
 
 fn held_or_skip(test: &str) -> Option<Held> {
-    adapter(test).map(|b| hold(&b))
+    adapter(test, CASES[0]).map(|b| hold(&b))
 }
 
 #[test]
