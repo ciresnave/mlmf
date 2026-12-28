@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-12-28
+
+### Breaking
+
+- `mlmf-onnx`: `TensorData::Typed` holds a `Vec<TypedValues>` instead of one
+  field number: each occurrence of `float_data`, `int32_data`, `string_data`,
+  `int64_data`, `double_data` or `uint64_data`, with its field number and the
+  byte range of the stored values, in file order. Nothing is decoded.
+  A typed field written with another protobuf wire type is now
+  `ParseError::WrongType`. Checked against the typed tensors in the reference
+  package's `variants.onnx` and hand-built protobuf (ROADMAP S-71).
+
 ## [0.16.0] - 2026-12-26
 
 ### Added
