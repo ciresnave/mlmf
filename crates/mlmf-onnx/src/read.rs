@@ -11,14 +11,20 @@ use std::ops::Range;
 use mlmf_core::DType;
 
 use crate::encode::Dim;
-use crate::scan::{Field, Fields};
+use crate::scan::{Field, Fields, Scalar};
 
 /// `TensorProto.data_location` value that means the bytes live elsewhere.
 const EXTERNAL: i64 = 1;
 /// `TensorProto` fields that hold elements as typed, repeated values rather
-/// than `raw_data`: `float_data` (4), `int32_data` (5), `string_data` (6),
-/// `int64_data` (7), `double_data` (10), `uint64_data` (11).
-const TYPED_FIELDS: [u64; 6] = [4, 5, 6, 7, 10, 11];
+/// than `raw_data`, with how each writes a value.
+const TYPED_FIELDS: [(u64, Scalar, &str); 6] = [
+    (4, Scalar::Fixed32, "TensorProto.float_data"),
+    (5, Scalar::Varint, "TensorProto.int32_data"),
+    (6, Scalar::Bytes, "TensorProto.string_data"),
+    (7, Scalar::Varint, "TensorProto.int64_data"),
+    (10, Scalar::Fixed64, "TensorProto.double_data"),
+    (11, Scalar::Varint, "TensorProto.uint64_data"),
+];
 
 /// The ONNX element type code for each [`DType`], inverted: `None` for a code
 /// this crate has no [`DType`] for (including `STRING`, `UNDEFINED`, and the
@@ -57,13 +63,29 @@ pub enum TensorData {
     /// by the `external_data` key/value entries (`location`, `offset`,
     /// `length`, `checksum`), in file order.
     External(Vec<(String, String)>),
-    /// The elements are in one of the typed repeated fields (`float_data`
-    /// and the like); the number is the `TensorProto` field. They are not
-    /// decoded: that is a conversion.
-    Typed(u64),
+    /// The elements are in the typed repeated fields (`float_data` and the
+    /// like): one entry per occurrence, in file order. They are not decoded:
+    /// that is a conversion.
+    Typed(Vec<TypedValues>),
     /// The tensor carries no element data (a zero-element tensor, or one
     /// whose writer left it out).
     Absent,
+}
+
+/// One occurrence of a typed element field of a `TensorProto`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TypedValues {
+    /// The `TensorProto` field number: `float_data` (4), `int32_data` (5),
+    /// `string_data` (6), `int64_data` (7), `double_data` (10) or
+    /// `uint64_data` (11).
+    pub field: u64,
+    /// The stored bytes, as a range of the input. For `string_data` it is one
+    /// element. For the others it is a packed run or a single value, so the
+    /// ranges of one field, joined in order, are that field's values back to
+    /// back: little-endian for `float_data` and `double_data`, varints for the
+    /// integer fields. The bytes are not checked.
+    pub bytes: Range<usize>,
 }
 
 /// A graph initializer.
@@ -503,7 +525,7 @@ fn value_info(body: &[u8], base: usize) -> Res<ParsedValue> {
 /// What `TensorProto` fields say about the elements, collected in one pass.
 struct TensorFields {
     raw: Option<Range<usize>>,
-    typed: Option<u64>,
+    typed: Vec<TypedValues>,
     external: Vec<(String, String)>,
     location: Option<i64>,
 }
@@ -550,19 +572,29 @@ fn tensor_data(x: &mut TensorFields, f: &Field<'_>) -> Res<()> {
                 .push(pair(b, at, "StringStringEntryProto", 1, 2)?);
         }
         14 => x.location = Some(f.int("TensorProto.data_location")?),
-        n if TYPED_FIELDS.contains(&n) => x.typed = Some(n),
-        _ => {}
+        _ => typed_values(&mut x.typed, f)?,
+    }
+    Ok(())
+}
+
+/// Keep where `f`'s values are, if it is one of [`TYPED_FIELDS`].
+fn typed_values(out: &mut Vec<TypedValues>, f: &Field<'_>) -> Res<()> {
+    if let Some((field, of, name)) = TYPED_FIELDS.iter().find(|t| t.0 == f.number) {
+        out.push(TypedValues {
+            field: *field,
+            bytes: f.values(*of, name)?,
+        });
     }
     Ok(())
 }
 
 /// External data wins over a stray `raw_data`; then raw; then typed.
 fn data_of(x: TensorFields) -> TensorData {
-    match (x.location, x.raw, x.typed) {
-        (Some(EXTERNAL), _, _) => TensorData::External(x.external),
-        (_, Some(r), _) => TensorData::Raw(r),
-        (_, None, Some(n)) => TensorData::Typed(n),
-        _ => TensorData::Absent,
+    match (x.location, x.raw) {
+        (Some(EXTERNAL), _) => TensorData::External(x.external),
+        (_, Some(r)) => TensorData::Raw(r),
+        _ if x.typed.is_empty() => TensorData::Absent,
+        _ => TensorData::Typed(x.typed),
     }
 }
 
@@ -579,7 +611,7 @@ fn tensor(body: &[u8], base: usize) -> Res<OnnxTensor> {
     };
     let mut x = TensorFields {
         raw: None,
-        typed: None,
+        typed: Vec::new(),
         external: Vec::new(),
         location: None,
     };
