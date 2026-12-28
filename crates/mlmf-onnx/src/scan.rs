@@ -105,6 +105,17 @@ impl<'a> Fields<'a> {
         })
     }
 
+    /// A fixed-width value of `width` bytes starting at `after`.
+    fn fixed(&self, after: usize, width: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let end = after + width;
+        if end > self.data.len() {
+            return Err(ParseError::Truncated {
+                offset: self.base + self.data.len(),
+            });
+        }
+        Ok((Kind::Fixed(width), after..end))
+    }
+
     /// The payload that follows a tag, and where its bytes are.
     fn payload(
         &self,
@@ -128,16 +139,8 @@ impl<'a> Fields<'a> {
                     })?;
                 (Kind::Len, start..end)
             }
-            FIXED64 | FIXED32 => {
-                let width = if wire == FIXED64 { 8 } else { 4 };
-                let end = after + width;
-                if end > self.data.len() {
-                    return Err(ParseError::Truncated {
-                        offset: self.base + self.data.len(),
-                    });
-                }
-                (Kind::Fixed(width), after..end)
-            }
+            FIXED64 => self.fixed(after, 8)?,
+            FIXED32 => self.fixed(after, 4)?,
             _ => {
                 return Err(ParseError::BadWireType {
                     offset: self.base + tag_at,
