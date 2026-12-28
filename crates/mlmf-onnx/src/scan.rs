@@ -116,6 +116,25 @@ impl<'a> Fields<'a> {
         Ok((Kind::Fixed(width), after..end))
     }
 
+    /// A varint value starting at `after`.
+    fn number(&self, after: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let (v, end) = varint(self.data, after, self.base)?;
+        Ok((Kind::Varint(v), after..end))
+    }
+
+    /// A length-delimited value whose length starts at `after`.
+    fn delimited(&self, after: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let (len, start) = varint(self.data, after, self.base)?;
+        let end = usize::try_from(len)
+            .ok()
+            .and_then(|l| start.checked_add(l))
+            .filter(|&e| e <= self.data.len())
+            .ok_or(ParseError::Truncated {
+                offset: self.base + self.data.len(),
+            })?;
+        Ok((Kind::Len, start..end))
+    }
+
     /// The payload that follows a tag, and where its bytes are.
     fn payload(
         &self,
@@ -123,31 +142,16 @@ impl<'a> Fields<'a> {
         after: usize,
         tag_at: usize,
     ) -> Result<(Kind, Range<usize>), ParseError> {
-        Ok(match wire {
-            VARINT => {
-                let (v, end) = varint(self.data, after, self.base)?;
-                (Kind::Varint(v), after..end)
-            }
-            LEN => {
-                let (len, start) = varint(self.data, after, self.base)?;
-                let end = usize::try_from(len)
-                    .ok()
-                    .and_then(|l| start.checked_add(l))
-                    .filter(|&e| e <= self.data.len())
-                    .ok_or(ParseError::Truncated {
-                        offset: self.base + self.data.len(),
-                    })?;
-                (Kind::Len, start..end)
-            }
-            FIXED64 => self.fixed(after, 8)?,
-            FIXED32 => self.fixed(after, 4)?,
-            _ => {
-                return Err(ParseError::BadWireType {
-                    offset: self.base + tag_at,
-                    wire_type: wire,
-                });
-            }
-        })
+        match wire {
+            VARINT => self.number(after),
+            LEN => self.delimited(after),
+            FIXED64 => self.fixed(after, 8),
+            FIXED32 => self.fixed(after, 4),
+            _ => Err(ParseError::BadWireType {
+                offset: self.base + tag_at,
+                wire_type: wire,
+            }),
+        }
     }
 }
 
