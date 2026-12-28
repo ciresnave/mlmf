@@ -60,7 +60,7 @@ fn data_text(file: &[u8], d: &TensorData) -> String {
             let parts: Vec<String> = kv.iter().map(|(k, v)| format!("{k}={v}")).collect();
             format!("external:{}", parts.join(";"))
         }
-        TensorData::Typed(n) => format!("typed:{n}"),
+        TensorData::Typed(v) => format!("typed:{}", v[0].field),
         TensorData::Absent => "none".into(),
         _ => unreachable!("non-exhaustive"),
     }
@@ -636,4 +636,116 @@ fn a_dimension_denotation_is_kept_on_outputs_and_value_info() {
     let want = Some(vec![Some("BATCH".to_string())]);
     assert_eq!(m.outputs[0].dim_denotations, want);
     assert_eq!(m.value_info[0].dim_denotations, want);
+}
+
+/// The stored bytes of a typed tensor, its ranges joined in file order.
+fn joined(file: &[u8], d: &TensorData) -> (Vec<u64>, Vec<u8>) {
+    let TensorData::Typed(v) = d else {
+        panic!("not typed: {d:?}");
+    };
+    let fields = v.iter().map(|t| t.field).collect();
+    let bytes = v.iter().flat_map(|t| file[t.bytes.clone()].to_vec());
+    (fields, bytes.collect())
+}
+
+#[test]
+fn typed_values_written_by_the_reference_package_are_where_reported() {
+    let m = parse_model(VARIANTS).unwrap();
+    let data = |name: &str| {
+        let t = m
+            .initializers
+            .iter()
+            .find(|t| t.name.as_deref() == Some(name));
+        joined(VARIANTS, &t.unwrap().data)
+    };
+    // `make_read_fixtures.py`: tf = [1.5, 2.5, 3.5] FLOAT, ti = [7, -9] INT64.
+    let floats: Vec<u8> = [1.5f32, 2.5, 3.5]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(data("tf"), (vec![4], floats));
+    let minus_nine = [0xf7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+    assert_eq!(data("ti"), (vec![7], [&[7u8][..], &minus_nine].concat()));
+}
+
+/// A field with a fixed-width value: its tag, then the bytes.
+fn fixed(field: u8, wire: u8, bytes: &[u8]) -> Vec<u8> {
+    [&[field << 3 | wire][..], bytes].concat()
+}
+
+#[test]
+fn unpacked_values_and_strings_are_one_range_each() {
+    let four = 1.5f32.to_le_bytes();
+    let eight = 2.5f64.to_le_bytes();
+    let cases = [
+        (
+            4u8,
+            [fixed(4, 5, &four), fixed(4, 5, &four)].concat(),
+            [four, four].concat(),
+        ),
+        (10, fixed(10, 1, &eight), eight.to_vec()),
+        (
+            5,
+            [varint_field(5, 3), varint_field(5, 4)].concat(),
+            vec![3, 4],
+        ),
+        (11, ld(11, &[9, 8]), vec![9, 8]),
+        (
+            6,
+            [ld(6, b"ab"), ld(6, b""), ld(6, b"c")].concat(),
+            b"abc".to_vec(),
+        ),
+    ];
+    for (field, body, want) in cases {
+        let file = ld(7, &ld(5, &body));
+        let m = parse_model(&file).unwrap();
+        let (fields, bytes) = joined(&file, &m.initializers[0].data);
+        assert!(
+            fields.iter().all(|&f| f == u64::from(field)),
+            "field {field}"
+        );
+        assert_eq!(bytes, want, "field {field}");
+    }
+    let strings = ld(7, &ld(5, &[ld(6, b"ab"), ld(6, b""), ld(6, b"c")].concat()));
+    let m = parse_model(&strings).unwrap();
+    let TensorData::Typed(v) = &m.initializers[0].data else {
+        panic!("not typed");
+    };
+    let lens: Vec<usize> = v.iter().map(|t| t.bytes.len()).collect();
+    assert_eq!(lens, [2, 0, 1], "one range per string, an empty one kept");
+}
+
+#[test]
+fn sabotage_a_typed_field_with_another_wire_type_is_an_error() {
+    let cases = [
+        varint_field(4, 1),
+        fixed(4, 1, &[0; 8]),
+        fixed(10, 5, &[0; 4]),
+        fixed(7, 5, &[0; 4]),
+        varint_field(6, 1),
+    ];
+    for body in cases {
+        let file = ld(7, &ld(5, &body));
+        assert!(
+            matches!(parse_model(&file), Err(ParseError::WrongType { .. })),
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn an_external_tensor_reports_no_in_file_location_even_with_inline_values() {
+    let entry = [ld(1, b"location"), ld(2, b"w.bin")].concat();
+    let body = [
+        ld(9, &[0; 4]),
+        ld(4, &[0; 4]),
+        ld(13, &entry),
+        varint_field(14, 1),
+    ]
+    .concat();
+    let m = parse_model(&ld(7, &ld(5, &body))).unwrap();
+    assert_eq!(
+        m.initializers[0].data,
+        TensorData::External(vec![("location".into(), "w.bin".into())])
+    );
 }

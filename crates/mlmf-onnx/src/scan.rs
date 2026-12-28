@@ -18,8 +18,22 @@ const PAYLOAD: u8 = 0x7f;
 
 enum Kind {
     Varint(u64),
-    Len(Range<usize>),
-    Fixed,
+    Len,
+    /// A fixed-width value of this many bytes.
+    Fixed(usize),
+}
+
+/// How one value of a repeated scalar field is written when it is not packed.
+#[derive(Clone, Copy)]
+pub enum Scalar {
+    /// A varint.
+    Varint,
+    /// Four little-endian bytes.
+    Fixed32,
+    /// Eight little-endian bytes.
+    Fixed64,
+    /// Length-delimited bytes (never packed).
+    Bytes,
 }
 
 /// One field of a message.
@@ -28,6 +42,8 @@ pub struct Field<'a> {
     pub number: u64,
     tag: usize,
     kind: Kind,
+    /// Where the value's bytes are in `data`, after the tag and any length.
+    at: Range<usize>,
     data: &'a [u8],
     base: usize,
 }
@@ -77,51 +93,65 @@ impl<'a> Fields<'a> {
                 offset: self.base + tag_at,
             });
         }
-        let (kind, end) = self.payload(wire, after, tag_at)?;
-        self.pos = end;
+        let (kind, at) = self.payload(wire, after, tag_at)?;
+        self.pos = at.end;
         Ok(Field {
             number,
             tag: self.base + tag_at,
             kind,
+            at,
             data: self.data,
             base: self.base,
         })
     }
 
-    /// The payload that follows a tag, and where it ends.
-    fn payload(&self, wire: u64, after: usize, tag_at: usize) -> Result<(Kind, usize), ParseError> {
-        Ok(match wire {
-            VARINT => {
-                let (v, end) = varint(self.data, after, self.base)?;
-                (Kind::Varint(v), end)
-            }
-            LEN => {
-                let (len, start) = varint(self.data, after, self.base)?;
-                let end = usize::try_from(len)
-                    .ok()
-                    .and_then(|l| start.checked_add(l))
-                    .filter(|&e| e <= self.data.len())
-                    .ok_or(ParseError::Truncated {
-                        offset: self.base + self.data.len(),
-                    })?;
-                (Kind::Len(start..end), end)
-            }
-            FIXED64 | FIXED32 => {
-                let end = after + if wire == FIXED64 { 8 } else { 4 };
-                if end > self.data.len() {
-                    return Err(ParseError::Truncated {
-                        offset: self.base + self.data.len(),
-                    });
-                }
-                (Kind::Fixed, end)
-            }
-            _ => {
-                return Err(ParseError::BadWireType {
-                    offset: self.base + tag_at,
-                    wire_type: wire,
-                });
-            }
-        })
+    /// A fixed-width value of `width` bytes starting at `after`.
+    fn fixed(&self, after: usize, width: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let end = after + width;
+        if end > self.data.len() {
+            return Err(ParseError::Truncated {
+                offset: self.base + self.data.len(),
+            });
+        }
+        Ok((Kind::Fixed(width), after..end))
+    }
+
+    /// A varint value starting at `after`.
+    fn number(&self, after: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let (v, end) = varint(self.data, after, self.base)?;
+        Ok((Kind::Varint(v), after..end))
+    }
+
+    /// A length-delimited value whose length starts at `after`.
+    fn delimited(&self, after: usize) -> Result<(Kind, Range<usize>), ParseError> {
+        let (len, start) = varint(self.data, after, self.base)?;
+        let end = usize::try_from(len)
+            .ok()
+            .and_then(|l| start.checked_add(l))
+            .filter(|&e| e <= self.data.len())
+            .ok_or(ParseError::Truncated {
+                offset: self.base + self.data.len(),
+            })?;
+        Ok((Kind::Len, start..end))
+    }
+
+    /// The payload that follows a tag, and where its bytes are.
+    fn payload(
+        &self,
+        wire: u64,
+        after: usize,
+        tag_at: usize,
+    ) -> Result<(Kind, Range<usize>), ParseError> {
+        match wire {
+            VARINT => self.number(after),
+            LEN => self.delimited(after),
+            FIXED64 => self.fixed(after, 8),
+            FIXED32 => self.fixed(after, 4),
+            _ => Err(ParseError::BadWireType {
+                offset: self.base + tag_at,
+                wire_type: wire,
+            }),
+        }
     }
 }
 
@@ -156,16 +186,32 @@ impl<'a> Field<'a> {
 
     /// A length-delimited field: its bytes and their absolute offset.
     pub fn bytes(&self, field: &'static str) -> Result<(&'a [u8], usize), ParseError> {
-        match &self.kind {
-            Kind::Len(r) => Ok((&self.data[r.clone()], self.base + r.start)),
+        match self.kind {
+            Kind::Len => Ok((&self.data[self.at.clone()], self.base + self.at.start)),
             _ => Err(self.wrong(field)),
         }
     }
 
     /// A length-delimited field's absolute byte range.
     pub fn span(&self, field: &'static str) -> Result<Range<usize>, ParseError> {
-        match &self.kind {
-            Kind::Len(r) => Ok(self.base + r.start..self.base + r.end),
+        match self.kind {
+            Kind::Len => Ok(self.absolute()),
+            _ => Err(self.wrong(field)),
+        }
+    }
+
+    fn absolute(&self) -> Range<usize> {
+        self.base + self.at.start..self.base + self.at.end
+    }
+
+    /// The bytes of one occurrence of a repeated scalar field: a packed run,
+    /// or a single unpacked value. Nothing inside them is decoded or checked.
+    pub fn values(&self, of: Scalar, field: &'static str) -> Result<Range<usize>, ParseError> {
+        match (&self.kind, of) {
+            (Kind::Len, _)
+            | (Kind::Varint(_), Scalar::Varint)
+            | (Kind::Fixed(4), Scalar::Fixed32)
+            | (Kind::Fixed(8), Scalar::Fixed64) => Ok(self.absolute()),
             _ => Err(self.wrong(field)),
         }
     }
@@ -173,12 +219,12 @@ impl<'a> Field<'a> {
     /// A repeated `int64` field, accepting both the unpacked form (one tag
     /// per element) and the packed form (one length-delimited run).
     pub fn ints(&self, field: &'static str, out: &mut Vec<i64>) -> Result<(), ParseError> {
-        let Kind::Len(r) = &self.kind else {
+        let Kind::Len = self.kind else {
             out.push(self.int(field)?);
             return Ok(());
         };
-        let run = &self.data[r.clone()];
-        let at = self.base + r.start;
+        let run = &self.data[self.at.clone()];
+        let at = self.base + self.at.start;
         let mut pos = 0;
         while pos < run.len() {
             let (v, next) = varint(run, pos, at)?;
