@@ -732,3 +732,20 @@ fn sabotage_a_typed_field_with_another_wire_type_is_an_error() {
         );
     }
 }
+
+#[test]
+fn an_external_tensor_reports_no_in_file_location_even_with_inline_values() {
+    let entry = [ld(1, b"location"), ld(2, b"w.bin")].concat();
+    let body = [
+        ld(9, &[0; 4]),
+        ld(4, &[0; 4]),
+        ld(13, &entry),
+        varint_field(14, 1),
+    ]
+    .concat();
+    let m = parse_model(&ld(7, &ld(5, &body))).unwrap();
+    assert_eq!(
+        m.initializers[0].data,
+        TensorData::External(vec![("location".into(), "w.bin".into())])
+    );
+}
