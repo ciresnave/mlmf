@@ -168,6 +168,18 @@ fn the_measured_gguf_adapter_pairs_completely_with_rank_32_everywhere() {
 }
 
 #[test]
+fn the_second_measured_gguf_adapter_pairs_completely_with_rank_8() {
+    let ts = tensors_of("fingpt-mt_llama3-8b_lora-f32.gguf");
+    assert_eq!(ts.len(), 128, "population read from the TSV");
+    let p = mlmf_lora::pair_gguf_tensors(&ts);
+    assert_eq!(p.pairs.len(), 64);
+    assert!(p.orphans.is_empty() && p.others.is_empty());
+    for pair in &p.pairs {
+        assert_eq!(mlmf_lora::gguf_rank(pair), Some(8), "{}", pair.module);
+    }
+}
+
+#[test]
 fn the_measured_gguf_metadata_reads_as_declared() {
     use mlmf_core::MetaValue;
     use std::collections::BTreeMap;
